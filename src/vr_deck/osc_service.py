@@ -51,6 +51,7 @@ class BridgeSnapshot:
     source: str = "miband7"
     bpm: int = 0
     hr_connected: bool = False
+    hr_status: str = ""
     telemetry: Optional[SystemTelemetry] = None
     chatbox_preview: str = ""
     packets_sent: int = 0
@@ -74,7 +75,7 @@ class OscBridgeEngine:
         self._stop_ev = threading.Event()
         self._main_thread: Optional[threading.Thread] = None
         self._http_srv: Optional[_ReuseHTTPServer] = None
-        self._hr_state = {"bpm": 0, "ts": 0.0}
+        self._hr_state = {"bpm": 0, "ts": 0.0, "status": ""}
         self._packets_sent = 0
         self._running = False
         self._ble_debug = False
@@ -107,7 +108,7 @@ class OscBridgeEngine:
             if config is not None:
                 self._config = config
             self._stop_ev.clear()
-            self._hr_state = {"bpm": 0, "ts": 0.0}
+            self._hr_state = {"bpm": 0, "ts": 0.0, "status": ""}
             self._running = True
             self._main_thread = threading.Thread(
                 target=self._run_loop,
@@ -227,10 +228,11 @@ class OscBridgeEngine:
         monitor = MiBand7BLEMonitor(
             resolved_mac,
             key_bytes,
-            lambda bpm: self._hr_state.update(bpm=bpm, ts=time.time()),
+            lambda bpm: self._hr_state.update(bpm=bpm, ts=time.time(), status="ok"),
             debug=self._ble_debug,
             log_fn=self._log,
             stop_event=self._stop_ev,
+            status_cb=lambda st: self._hr_state.update(status=st),
         )
         threading.Thread(
             target=lambda: asyncio.run(monitor.run_forever()),
@@ -243,9 +245,10 @@ class OscBridgeEngine:
         resolved_mac = mac.strip().upper() or None
         monitor = GenericBLEHRMonitor(
             resolved_mac,
-            lambda bpm: self._hr_state.update(bpm=bpm, ts=time.time()),
+            lambda bpm: self._hr_state.update(bpm=bpm, ts=time.time(), status="ok"),
             log_fn=self._log,
             stop_event=self._stop_ev,
+            status_cb=lambda st: self._hr_state.update(status=st),
         )
         threading.Thread(
             target=lambda: asyncio.run(monitor.run_forever()),
@@ -355,6 +358,7 @@ class OscBridgeEngine:
                         source=cfg.hr_source,
                         bpm=bpm,
                         hr_connected=ok,
+                        hr_status="ok" if ok else str(self._hr_state.get("status") or ""),
                         telemetry=stats,
                         chatbox_preview=msg,
                         packets_sent=self._packets_sent,

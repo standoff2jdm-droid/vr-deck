@@ -353,9 +353,17 @@ class OscTelemetryTab(QWidget):
             self.btn_osc_toggle.style().unpolish(self.btn_osc_toggle)
             self.btn_osc_toggle.style().polish(self.btn_osc_toggle)
 
+        if snap.hr_connected and snap.bpm > 0:
+            hr_sub = f"{snap.source} · {tr(lang, 'osc.st_ok')}"
+        elif snap.hr_status:
+            st_key = f"osc.st_{snap.hr_status}"
+            st_lbl = tr(lang, st_key)
+            hr_sub = f"{snap.source} · {snap.hr_status if st_lbl == st_key else st_lbl}"
+        else:
+            hr_sub = f"{snap.source} · --"
         self.card_hr.set_metric(
             f"{snap.bpm} BPM" if snap.hr_connected and snap.bpm > 0 else "--",
-            f"{snap.source} · {'OK' if snap.hr_connected else '--'}",
+            hr_sub,
         )
         if snap.running:
             self.chart.push(snap.bpm if snap.hr_connected else 0)
