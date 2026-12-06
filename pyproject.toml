@@ -9,11 +9,16 @@ description = "Linux VR Control Deck for WiVRn, patched WayVR, Mi Band 7 BLE hea
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
+authors = [{ name = "xzen", email = "standoff2jdm@gmail.com" }]
 dependencies = [
     "PySide6>=6.7",
     "bleak>=0.22",
     "cryptography>=42.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/standoff2jdm-droid/vr-deck"
+Repository = "https://github.com/standoff2jdm-droid/vr-deck"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]

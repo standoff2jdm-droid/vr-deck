@@ -42,13 +42,21 @@ Friendly desktop control deck, **first-run auto-installer**, VR session launcher
 ## Installation
 
 ```bash
-git clone https://github.com/<your-username>/vr-deck.git
+git clone https://github.com/standoff2jdm-droid/vr-deck.git
 cd vr-deck
 ./packaging/install.sh
 vr-deck
 ```
 
 *(On Arch Linux with `pyside6`, `install.sh` reuses system Qt 6 automatically via `--system-site-packages`.)*
+
+---
+
+## Companion Repositories
+
+- **WayVR Fork (Patched):** [standoff2jdm-droid/wayvr](https://github.com/standoff2jdm-droid/wayvr) — OpenXR `watch_id` crash fix, foreground overlay input/pose freeze, and KDE `org.kde.keyboard` RU/US layout sync.
+- **WiVRn Fork (Patched):** [standoff2jdm-droid/wivrn](https://github.com/standoff2jdm-droid/wivrn) — fast single-pass NVENC preset defaults and parallel left/right eye compositor encoding.
+- **BLE Mi Band 7 HR CLI:** [standoff2jdm-droid/miband7-ble-hr](https://github.com/standoff2jdm-droid/miband7-ble-hr) — standalone headless CLI bridge without Qt GUI dependencies.
 
 ---
 
