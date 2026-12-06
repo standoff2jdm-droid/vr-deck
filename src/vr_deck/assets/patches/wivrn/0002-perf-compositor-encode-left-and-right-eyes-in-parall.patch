@@ -1,0 +1,155 @@
+From c7231a0d6ab54aa94d258f7696ea8183bb4c8f31 Mon Sep 17 00:00:00 2001
+From: xzen <xzen@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 03:19:14 +0700
+Subject: [PATCH 2/2] perf(compositor): encode left and right eyes in parallel
+ worker threads
+
+---
+ server/compositor/compositor.cpp | 104 +++++++++++++++++++++++++++++++
+ 1 file changed, 104 insertions(+)
+
+diff --git a/server/compositor/compositor.cpp b/server/compositor/compositor.cpp
+index 0f7d8aa..b625ea9 100644
+--- a/server/compositor/compositor.cpp
++++ b/server/compositor/compositor.cpp
+@@ -37,6 +37,12 @@
+ #include "utils/method.h"
+ #include "utils/wivrn_trace.h"
+ 
++#include <condition_variable>
++#include <cstdlib>
++#include <mutex>
++#include <optional>
++#include <string_view>
++
+ #include "xrt/xrt_config_build.h" // IWYU pragma: keep
+ #ifdef XRT_FEATURE_RENDERDOC
+ #include "renderdoc_app.h"
+@@ -609,8 +615,98 @@ int compositor::acquire_image()
+ 	return -1;
+ }
+ 
++namespace
++{
++bool parallel_encode_enabled()
++{
++	const char * env = std::getenv("WIVRN_PARALLEL_ENCODE");
++	return not(env and std::string_view(env) == "0");
++}
++
++class eye_encode_worker
++{
++	std::mutex mutex;
++	std::condition_variable_any cv;
++	video_encoder * encoder = nullptr;
++	wivrn_session * session = nullptr;
++	const to_headset::video_stream_data_shard::view_info_t * view_info = nullptr;
++	uint64_t frame_index = 0;
++	bool pending = false;
++	std::jthread thread;
++
++	void run(std::stop_token tok)
++	{
++		while (not tok.stop_requested())
++		{
++			video_encoder * enc = nullptr;
++			wivrn_session * ses = nullptr;
++			const to_headset::video_stream_data_shard::view_info_t * info = nullptr;
++			uint64_t idx = 0;
++			{
++				std::unique_lock lock(mutex);
++				cv.wait(lock, tok, [this] { return pending; });
++				if (not pending)
++					continue;
++				enc = encoder;
++				ses = session;
++				info = view_info;
++				idx = frame_index;
++			}
++			try
++			{
++				enc->encode(*ses, *info, idx);
++			}
++			catch (std::exception & e)
++			{
++				U_LOG_W("encode error: %s", e.what());
++			}
++			{
++				std::lock_guard lock(mutex);
++				pending = false;
++			}
++			cv.notify_all();
++		}
++	}
++
++public:
++	eye_encode_worker() :
++	        thread([this](std::stop_token tok) { run(tok); })
++	{}
++
++	void start(video_encoder & enc,
++	           wivrn_session & ses,
++	           const to_headset::video_stream_data_shard::view_info_t & info,
++	           uint64_t idx)
++	{
++		{
++			std::lock_guard lock(mutex);
++			encoder = &enc;
++			session = &ses;
++			view_info = &info;
++			frame_index = idx;
++			pending = true;
++		}
++		cv.notify_one();
++	}
++
++	void wait()
++	{
++		std::unique_lock lock(mutex);
++		cv.wait(lock, [this] { return not pending; });
++	}
++};
++} // namespace
++
+ void compositor::encoder_work(std::stop_token tok)
+ {
++	const bool parallel = parallel_encode_enabled() and settings[0].encoder_name != encoder_x264 and settings[1].encoder_name != encoder_x264;
++	std::optional<eye_encode_worker> right_worker;
++	if (parallel)
++	{
++		right_worker.emplace();
++		U_LOG_I("Parallel eye encoding enabled");
++	}
++
+ 	while (not tok.stop_requested())
+ 	{
+ 		auto req = encode_request.exchange(-1);
+@@ -626,10 +722,16 @@ void compositor::encoder_work(std::stop_token tok)
+ 
+ 		wivrn::trace::scope trace_iter(wivrn::trace::cpu_track::compositor, 0, image.frame_index, "encoder_work iter");
+ 
++		const bool parallel_run = right_worker and encoders[0] and encoders[1];
++		if (parallel_run)
++			right_worker->start(*encoders[1], session, image.view_info, image.frame_index);
++
+ 		try
+ 		{
+ 			for (auto & encoder: encoders)
+ 			{
++				if (parallel_run and encoder->stream_idx == 1)
++					continue;
+ 				if (encoder->stream_idx < 2 or image.view_info.alpha)
+ 					encoder->encode(session, image.view_info, image.frame_index);
+ 			}
+@@ -638,6 +740,8 @@ void compositor::encoder_work(std::stop_token tok)
+ 		{
+ 			U_LOG_W("encode error: %s", e.what());
+ 		}
++		if (parallel_run)
++			right_worker->wait();
+ 		image.busy = false;
+ 	}
+ }
+-- 
+2.56.1
+

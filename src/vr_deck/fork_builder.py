@@ -1,4 +1,4 @@
-"""Build and install custom/forked WayVR and WiVRn binaries directly from vr-deck."""
+"""Automatic installer/builder orchestration for Getting Started (WiVRn, WayVR, VRCX-0, deps)."""
 from __future__ import annotations
 
 import importlib.resources
@@ -10,16 +10,26 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .config import AppConfig
+from .preflight import apply_rapl_permission_fix, detect_distro_id, detect_gpu_vendor
+from .vr_session import write_compact_wivrn_session_sh
 
 
-def get_bundled_wayvr_patches() -> list[Path]:
-    """Return sorted .patch files shipped inside vr_deck/assets/patches/wayvr."""
+def get_bundled_patches(component: str) -> list[Path]:
+    """Return sorted .patch files shipped inside vr_deck/assets/patches/<component>."""
     try:
-        root = importlib.resources.files("vr_deck").joinpath("assets/patches/wayvr")
+        root = importlib.resources.files("vr_deck").joinpath(f"assets/patches/{component}")
         patches = [Path(str(entry)) for entry in root.iterdir() if str(entry).endswith(".patch")]
         return sorted(patches, key=lambda p: p.name)
     except Exception:
         return []
+
+
+def get_bundled_wayvr_patches() -> list[Path]:
+    return get_bundled_patches("wayvr")
+
+
+def get_bundled_wivrn_patches() -> list[Path]:
+    return get_bundled_patches("wivrn")
 
 
 def _run_stream(
@@ -28,7 +38,7 @@ def _run_stream(
     log_cb: Callable[[str], None],
     stop_ev: Optional[threading.Event] = None,
 ) -> int:
-    log_cb(f"$ {' '.join(cmd)}" + (f"  (in {cwd})" if cwd else ""))
+    log_cb(f"$ {' '.join(cmd)}")
     proc = subprocess.Popen(
         cmd,
         cwd=str(cwd) if cwd else None,
@@ -47,135 +57,124 @@ def _run_stream(
     return proc.wait()
 
 
-def resolve_wayvr_repo_dir(cfg: AppConfig) -> tuple[str, Path]:
-    """Resolve effective build mode ('local' | 'upstream_patched' | 'custom_fork') and target checkout dir."""
-    mode = cfg.wayvr_source_mode
-    local_dir = Path(os.path.expanduser(cfg.wayvr_local_dir))
-    if mode == "auto":
-        if (local_dir / ".git").exists():
-            return "local", local_dir
-        return "upstream_patched", Path.home() / ".local" / "src" / "wayvr-vr-deck"
-    if mode == "local":
-        return "local", local_dir
-    if mode == "custom_fork":
-        return "custom_fork", Path.home() / ".local" / "src" / "wayvr-fork"
-    return "upstream_patched", Path.home() / ".local" / "src" / "wayvr-vr-deck"
-
-
-def build_and_install_wayvr(
-    cfg: AppConfig,
+def _clone_or_update(
+    url: str,
+    branch_or_tag: str,
+    dest: Path,
     log_cb: Callable[[str], None],
-    stop_ev: Optional[threading.Event] = None,
-) -> tuple[bool, str]:
-    """Clone/update WayVR, apply patches if configured, build release binary, and install to wayvr_bin."""
-    for tool in ("git", "cargo"):
-        if not shutil.which(tool):
-            return False, f"Required build tool '{tool}' is not installed."
-
-    mode, repo_dir = resolve_wayvr_repo_dir(cfg)
-    dest_bin = Path(os.path.expanduser(cfg.wayvr_bin))
-    repo_dir.parent.mkdir(parents=True, exist_ok=True)
-
-    if mode != "local":
-        url = cfg.wayvr_repo_url.strip() or "https://github.com/wlx-team/wayvr.git"
-        branch = cfg.wayvr_branch.strip() or "main"
-        if not (repo_dir / ".git").exists():
-            rc = _run_stream(
-                ["git", "clone", "--branch", branch, url, str(repo_dir)],
-                None,
-                log_cb,
-                stop_ev,
-            )
-            if rc != 0:
-                return False, f"git clone failed (exit {rc})"
-        else:
-            _run_stream(["git", "am", "--abort"], repo_dir, lambda _m: None, None)
-            rc = _run_stream(["git", "fetch", "origin", branch], repo_dir, log_cb, stop_ev)
-            if rc != 0:
-                return False, f"git fetch failed (exit {rc})"
-            rc = _run_stream(["git", "checkout", "-B", branch, f"origin/{branch}"], repo_dir, log_cb, stop_ev)
-            if rc != 0:
-                return False, f"git checkout failed (exit {rc})"
-
-        if mode == "upstream_patched":
-            patches = get_bundled_wayvr_patches()
-            if not patches:
-                return False, "No bundled WayVR patches found inside vr-deck assets."
-            for patch in patches:
-                rc = _run_stream(
-                    [
-                        "git",
-                        "-c",
-                        "user.name=vr-deck",
-                        "-c",
-                        "user.email=vr-deck@users.noreply.github.com",
-                        "am",
-                        "--3way",
-                        str(patch),
-                    ],
-                    repo_dir,
-                    log_cb,
-                    stop_ev,
-                )
-                if rc != 0:
-                    _run_stream(["git", "am", "--abort"], repo_dir, lambda _m: None, None)
-                    return False, f"Failed applying patch {patch.name} (exit {rc})"
-    elif not (repo_dir / "Cargo.toml").exists():
-        return False, f"Local WayVR repo not found at {repo_dir}"
-
-    rc = _run_stream(["cargo", "build", "--release", "--all-features"], repo_dir, log_cb, stop_ev)
-    if rc != 0:
-        return False, f"cargo build failed (exit {rc})"
-
-    built_bin = repo_dir / "target" / "release" / "wayvr"
-    if not built_bin.is_file():
-        return False, f"Expected compiled binary missing: {built_bin}"
-
-    dest_bin.parent.mkdir(parents=True, exist_ok=True)
-    tmp_bin = dest_bin.with_name(dest_bin.name + ".tmp")
-    shutil.copy2(built_bin, tmp_bin)
-    os.chmod(tmp_bin, 0o755)
-    tmp_bin.replace(dest_bin)
-
-    ver = subprocess.run([str(dest_bin), "-V"], capture_output=True, text=True, check=False).stdout.strip()
-    log_cb(f"[wayvr] installed {ver or dest_bin} -> {dest_bin}")
-    return True, f"Installed {ver or 'wayvr'} to {dest_bin}"
-
-
-def build_wivrn_from_fork(
-    cfg: AppConfig,
-    log_cb: Callable[[str], None],
-    stop_ev: Optional[threading.Event] = None,
-    install_prefix: Optional[Path] = None,
-) -> tuple[bool, str]:
-    """Clone/update a WiVRn repo/fork and build wivrn-server + wivrn-dashboard with CMake + Ninja."""
-    for tool in ("git", "cmake", "ninja"):
-        if not shutil.which(tool):
-            return False, f"Required build tool '{tool}' is not installed."
-
-    url = cfg.wivrn_repo_url.strip() or "https://github.com/WiVRn/WiVRn.git"
-    branch = cfg.wivrn_branch.strip() or "master"
-    repo_dir = Path(os.path.expanduser(cfg.wivrn_local_dir))
-    prefix = install_prefix or (Path.home() / ".local")
-    repo_dir.parent.mkdir(parents=True, exist_ok=True)
-
-    if not (repo_dir / ".git").exists():
+    stop_ev: Optional[threading.Event],
+) -> bool:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if not (dest / ".git").exists():
         rc = _run_stream(
-            ["git", "clone", "--recursive", "--branch", branch, url, str(repo_dir)],
+            ["git", "clone", "--depth", "25", "--branch", branch_or_tag, url, str(dest)],
             None,
             log_cb,
             stop_ev,
         )
-        if rc != 0:
-            return False, f"git clone failed (exit {rc})"
-    else:
-        rc = _run_stream(["git", "fetch", "origin", branch], repo_dir, log_cb, stop_ev)
-        if rc == 0:
-            rc = _run_stream(["git", "submodule", "update", "--init", "--recursive"], repo_dir, log_cb, stop_ev)
-        if rc != 0:
-            return False, f"git update failed (exit {rc})"
+        return rc == 0
+    _run_stream(["git", "am", "--abort"], dest, lambda _m: None, None)
+    if _run_stream(["git", "fetch", "--depth", "25", "origin", branch_or_tag], dest, log_cb, stop_ev) != 0:
+        return False
+    return _run_stream(["git", "checkout", "-B", "main", "FETCH_HEAD"], dest, log_cb, stop_ev) == 0
 
+
+def _apply_patches(repo_dir: Path, patches: list[Path], log_cb: Callable[[str], None], stop_ev: Optional[threading.Event]) -> bool:
+    for patch in patches:
+        rc = _run_stream(
+            [
+                "git",
+                "-c",
+                "user.name=vr-deck",
+                "-c",
+                "user.email=vr-deck@users.noreply.github.com",
+                "am",
+                "--3way",
+                str(patch),
+            ],
+            repo_dir,
+            log_cb,
+            stop_ev,
+        )
+        if rc != 0:
+            _run_stream(["git", "am", "--abort"], repo_dir, lambda _m: None, None)
+            log_cb(f"[error] patch failed: {patch.name}")
+            return False
+    return True
+
+
+def install_wayvr(
+    mode: str,
+    cfg: AppConfig,
+    log_cb: Callable[[str], None],
+    stop_ev: Optional[threading.Event] = None,
+) -> tuple[bool, str]:
+    """Install WayVR: 'patched' (local ~/.local/src/wayvr or upstream + patches) or 'stock'."""
+    for tool in ("git", "cargo"):
+        if not shutil.which(tool):
+            return False, f"Missing build tool: {tool}"
+
+    local_repo = Path.home() / ".local" / "src" / "wayvr"
+    if mode == "patched" and (local_repo / "Cargo.toml").exists():
+        repo_dir = local_repo
+        log_cb(f"[wayvr] building patched local repo {repo_dir}...")
+    else:
+        repo_dir = Path.home() / ".local" / "src" / ("wayvr-patched" if mode == "patched" else "wayvr-stock")
+        if not _clone_or_update("https://github.com/wlx-team/wayvr.git", "main", repo_dir, log_cb, stop_ev):
+            return False, "Failed to clone WayVR upstream"
+        if mode == "patched":
+            patches = get_bundled_wayvr_patches()
+            if not _apply_patches(repo_dir, patches, log_cb, stop_ev):
+                return False, "Failed to apply WayVR patches"
+
+    if _run_stream(["cargo", "build", "--release", "--all-features"], repo_dir, log_cb, stop_ev) != 0:
+        return False, "WayVR cargo build failed"
+
+    built = repo_dir / "target" / "release" / "wayvr"
+    dest = Path(os.path.expanduser(cfg.wayvr_bin))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".tmp")
+    shutil.copy2(built, tmp)
+    os.chmod(tmp, 0o755)
+    tmp.replace(dest)
+    log_cb(f"[wayvr] installed -> {dest}")
+    return True, str(dest)
+
+
+def install_wivrn(
+    mode: str,
+    log_cb: Callable[[str], None],
+    stop_ev: Optional[threading.Event] = None,
+) -> tuple[bool, str]:
+    """Install WiVRn: 'patched' (nvenc singlepass + parallel eye encode) or 'stock'."""
+    distro = detect_distro_id()
+    if mode == "stock":
+        if shutil.which("wivrn-server") and shutil.which("wivrn-dashboard"):
+            log_cb("[wivrn] system package already installed")
+            return True, "wivrn already present"
+        if distro == "arch" and shutil.which("yay"):
+            rc = _run_stream(["yay", "-S", "--needed", "--noconfirm", "wivrn-server", "wivrn-dashboard"], None, log_cb, stop_ev)
+            return (rc == 0), "Installed stock WiVRn via yay" if rc == 0 else "yay failed"
+        return False, "Install wivrn-server & wivrn-dashboard via your distro package manager or switch to Patched build."
+
+    for tool in ("git", "cmake", "ninja"):
+        if not shutil.which(tool):
+            return False, f"Missing build tool: {tool}"
+
+    repo_dir = Path.home() / ".local" / "src" / "wivrn"
+    if not (repo_dir / "CMakeLists.txt").exists():
+        if not _clone_or_update("https://github.com/WiVRn/WiVRn.git", "v26.11", repo_dir, log_cb, stop_ev):
+            return False, "Failed to clone WiVRn"
+        patches = get_bundled_wivrn_patches()
+        if not _apply_patches(repo_dir, patches, log_cb, stop_ev):
+            return False, "Failed to apply WiVRn patches"
+    else:
+        log_cb(f"[wivrn] using prepared patched repo {repo_dir}")
+
+    gpu_vendor = detect_gpu_vendor()
+    nvenc_flag = "ON" if gpu_vendor in ("nvidia", "unknown") else "OFF"
     build_dir = repo_dir / "build"
+    prefix = Path.home() / ".local"
     rc = _run_stream(
         [
             "cmake",
@@ -183,10 +182,16 @@ def build_wivrn_from_fork(
             str(build_dir),
             "-G",
             "Ninja",
-            "-DCMAKE_BUILD_TYPE=Release",
+            "-DCMAKE_BUILD_TYPE=RelWithDebInfo",
+            "-DGIT_TAG=v26.11",
             "-DWIVRN_BUILD_CLIENT=OFF",
             "-DWIVRN_BUILD_SERVER=ON",
+            "-DWIVRN_BUILD_WIVRNCTL=ON",
             "-DWIVRN_BUILD_DASHBOARD=ON",
+            "-DWIVRN_USE_VAAPI=ON",
+            "-DWIVRN_USE_X264=ON",
+            f"-DWIVRN_USE_NVENC={nvenc_flag}",
+            "-DWIVRN_USE_VULKAN_ENCODE=ON",
             f"-DCMAKE_INSTALL_PREFIX={prefix}",
         ],
         repo_dir,
@@ -194,14 +199,111 @@ def build_wivrn_from_fork(
         stop_ev,
     )
     if rc != 0:
-        return False, f"cmake configure failed (exit {rc})"
+        return False, "WiVRn cmake configure failed"
+    if _run_stream(["cmake", "--build", str(build_dir)], repo_dir, log_cb, stop_ev) != 0:
+        return False, "WiVRn cmake build failed"
+    if _run_stream(["cmake", "--install", str(build_dir)], repo_dir, log_cb, stop_ev) != 0:
+        return False, "WiVRn cmake install failed"
+    return True, f"Installed patched WiVRn into {prefix}"
 
-    rc = _run_stream(["cmake", "--build", str(build_dir)], repo_dir, log_cb, stop_ev)
-    if rc != 0:
-        return False, f"cmake build failed (exit {rc})"
 
-    rc = _run_stream(["cmake", "--install", str(build_dir)], repo_dir, log_cb, stop_ev)
-    if rc != 0:
-        return False, f"cmake install failed (exit {rc})"
+def install_vrcx0(
+    mode: str,
+    cfg: AppConfig,
+    log_cb: Callable[[str], None],
+    stop_ev: Optional[threading.Event] = None,
+) -> tuple[bool, str]:
+    """Install/build VRCX-0 from local src/vrcx-0 (or GitHub) or detect existing binary."""
+    if mode == "skip":
+        return True, "Skipped VRCX-0"
+    if mode == "appimage":
+        if cfg.companion_cmd and Path(cfg.companion_cmd).exists():
+            log_cb(f"[vrcx-0] using existing {cfg.companion_cmd}")
+            return True, cfg.companion_cmd
+        found = shutil.which("vrcx-0")
+        if found:
+            cfg.companion_cmd = found
+            return True, found
+        return False, "No local VRCX-0 binary/AppImage found"
 
-    return True, f"Built & installed WiVRn into {prefix}"
+    src_dir = Path.home() / ".local" / "src" / "vrcx-0"
+    if not (src_dir / "package.json").exists():
+        if not shutil.which("git"):
+            return False, "git not installed"
+        if not _clone_or_update("https://github.com/Map1en/VRCX-0.git", "v2.36.0", src_dir, log_cb, stop_ev):
+            return False, "Failed to clone VRCX-0"
+    for tool in ("npm", "cargo"):
+        if not shutil.which(tool):
+            return False, f"Missing build tool for VRCX-0: {tool}"
+
+    log_cb(f"[vrcx-0] building from {src_dir}...")
+    if not (src_dir / "node_modules").exists():
+        if _run_stream(["npm", "ci"], src_dir, log_cb, stop_ev) != 0:
+            return False, "VRCX-0 npm ci failed"
+    env_cmd = [
+        "env",
+        "VRCX_0_DISABLE_UPDATE_CHECK=1",
+        "VRCX_0_WEBKIT_BUILD_TARGET=safari18.2",
+        "npm",
+        "run",
+        "tauri:build",
+        "--",
+        "--ci",
+        "--no-bundle",
+        "--config",
+        "src-tauri/tauri.linux.conf.json",
+    ]
+    if _run_stream(env_cmd, src_dir, log_cb, stop_ev) != 0:
+        return False, "VRCX-0 tauri:build failed"
+
+    built = src_dir / "target" / "release" / "vrcx-0"
+    if not built.is_file():
+        return False, f"Built vrcx-0 binary not found at {built}"
+    dest = Path.home() / ".local" / "bin" / "vrcx-0"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(built, dest)
+    os.chmod(dest, 0o755)
+    cfg.companion_cmd = str(dest)
+    return True, str(dest)
+
+
+def run_auto_setup(
+    cfg: AppConfig,
+    *,
+    do_wivrn: bool,
+    do_wayvr: bool,
+    do_vrcx: bool,
+    do_rapl: bool,
+    do_hook: bool,
+    log_cb: Callable[[str], None],
+    stop_ev: Optional[threading.Event] = None,
+) -> tuple[bool, str]:
+    """Execute the Getting Started one-click setup plan cleanly in sequence."""
+    if do_rapl:
+        ok, msg = apply_rapl_permission_fix()
+        log_cb(f"[rapl] {msg}")
+        if not ok:
+            return False, msg
+
+    if do_wivrn:
+        ok, msg = install_wivrn(cfg.wivrn_build_mode, log_cb, stop_ev)
+        if not ok:
+            return False, msg
+
+    if do_wayvr:
+        ok, msg = install_wayvr(cfg.wayvr_build_mode, cfg, log_cb, stop_ev)
+        if not ok:
+            return False, msg
+
+    if do_vrcx and cfg.vrcx_mode != "skip":
+        ok, msg = install_vrcx0(cfg.vrcx_mode, cfg, log_cb, stop_ev)
+        if not ok:
+            return False, msg
+
+    if do_hook:
+        ok, msg = write_compact_wivrn_session_sh(cfg)
+        log_cb(f"[hook] {msg}")
+        if not ok:
+            return False, msg
+
+    return True, "Completed"

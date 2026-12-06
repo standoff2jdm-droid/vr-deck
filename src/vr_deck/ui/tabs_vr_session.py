@@ -1,4 +1,4 @@
-"""VR Session launcher, service control, and WiVRn/WayVR quick settings tab."""
+"""VR Session launcher, runtime status pills, and compact wivrn-session.sh tab."""
 from __future__ import annotations
 
 import json
@@ -17,17 +17,19 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from ..config import AppConfig, WAYVR_CONFIG_DIR
+from ..i18n import detect_language, tr
 from ..vr_session import VrStatus
 from .widgets import StatusPill
 
 
 class VrSessionTab(QWidget):
-    """Control WiVRn, WayVR overlay, VRChat launch, Companion app, and Watch presets."""
+    """Control WiVRn, WayVR overlay, VRChat, Companion app, and compact wivrn-session.sh."""
 
     def __init__(
         self,
@@ -46,31 +48,32 @@ class VrSessionTab(QWidget):
         self._get_config = get_config
         self._on_save_config = on_save_config
         self._on_log = on_log
+        self._last_status = VrStatus()
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(14, 14, 14, 14)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(10, 10, 10, 10)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        root = QVBoxLayout(body)
+        root.setContentsMargins(6, 4, 8, 8)
         root.setSpacing(12)
 
-        status_box = QGroupBox("Live VR Runtime Status")
-        grid = QGridLayout(status_box)
+        self.status_box = QGroupBox()
+        grid = QGridLayout(self.status_box)
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(10)
 
         self._pills: dict[str, StatusPill] = {}
-        labels = [
-            ("wivrn_server", "WiVRn Server"),
-            ("wivrn_dash", "WiVRn Dashboard"),
-            ("wayvr", "WayVR Overlay"),
-            ("vrchat", "VRChat"),
-            ("companion", "Companion (VRCX-0)"),
-            ("ext_osc", "External OSC Unit"),
-        ]
-        for idx, (key, title) in enumerate(labels):
+        self._pill_labels: dict[str, QLabel] = {}
+        for idx, key in enumerate(("wivrn_server", "wivrn_dash", "wayvr", "vrchat", "companion", "ext_osc")):
             r, c = divmod(idx, 3)
             cell = QHBoxLayout()
-            lbl = QLabel(title)
+            lbl = QLabel()
             lbl.setStyleSheet("font-weight: 600;")
-            pill = StatusPill("OFFLINE", "muted")
+            pill = StatusPill("--", "muted")
+            pill.setFixedWidth(96)
+            self._pill_labels[key] = lbl
             self._pills[key] = pill
             cell.addWidget(lbl)
             cell.addStretch(1)
@@ -78,93 +81,139 @@ class VrSessionTab(QWidget):
             wrap = QWidget()
             wrap.setLayout(cell)
             grid.addWidget(wrap, r, c)
-        root.addWidget(status_box)
+        root.addWidget(self.status_box)
 
-        actions_box = QGroupBox("Launch & Session Control")
-        a_layout = QHBoxLayout(actions_box)
-        a_layout.setSpacing(10)
+        self.actions_box = QGroupBox()
+        a_layout = QHBoxLayout(self.actions_box)
+        a_layout.setSpacing(8)
 
-        btn_start_all = QPushButton("Start Full VR Suite")
-        btn_start_all.setObjectName("Success")
-        btn_start_all.clicked.connect(on_start_suite)
+        self.btn_start_all = QPushButton()
+        self.btn_start_all.setObjectName("Success")
+        self.btn_start_all.clicked.connect(on_start_suite)
 
-        btn_wayvr = QPushButton("Start / Restart WayVR")
-        btn_wayvr.setObjectName("Primary")
-        btn_wayvr.clicked.connect(on_start_wayvr)
+        self.btn_wayvr = QPushButton()
+        self.btn_wayvr.setObjectName("Primary")
+        self.btn_wayvr.clicked.connect(on_start_wayvr)
 
-        btn_vrc = QPushButton("Launch VRChat")
-        btn_vrc.clicked.connect(on_launch_vrchat)
+        self.btn_vrc = QPushButton()
+        self.btn_vrc.clicked.connect(on_launch_vrchat)
 
-        btn_dash = QPushButton("Open WiVRn Dashboard")
-        btn_dash.clicked.connect(on_launch_dashboard)
+        self.btn_dash = QPushButton()
+        self.btn_dash.clicked.connect(on_launch_dashboard)
 
-        btn_stop = QPushButton("Stop WayVR & OSC")
-        btn_stop.setObjectName("Danger")
-        btn_stop.clicked.connect(on_stop_overlays)
+        self.btn_stop = QPushButton()
+        self.btn_stop.setObjectName("Danger")
+        self.btn_stop.clicked.connect(on_stop_overlays)
 
-        for b in (btn_start_all, btn_wayvr, btn_vrc, btn_dash, btn_stop):
-            a_layout.addWidget(b)
-        root.addWidget(actions_box)
+        for b in (self.btn_start_all, self.btn_wayvr, self.btn_vrc, self.btn_dash, self.btn_stop):
+            a_layout.addWidget(b, 1)
+        root.addWidget(self.actions_box)
 
-        cfg_box = QGroupBox("WiVRn Headset-Connect Hook & Companion Settings")
-        form = QFormLayout(cfg_box)
+        self.cfg_box = QGroupBox()
+        form = QFormLayout(self.cfg_box)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         form.setSpacing(10)
 
         cfg = self._get_config()
-        self.chk_wayvr = QCheckBox("Automatically start/restart WayVR overlay")
+        self.chk_wayvr = QCheckBox()
         self.chk_wayvr.setChecked(cfg.auto_start_wayvr)
-        self.chk_osc = QCheckBox("Automatically start OSC telemetry & heart rate bridge")
+        self.chk_osc = QCheckBox()
         self.chk_osc.setChecked(cfg.auto_start_osc)
-        self.chk_game = QCheckBox("Automatically launch VRChat (Steam AppID 438100)")
+        self.chk_game = QCheckBox()
         self.chk_game.setChecked(cfg.auto_launch_game)
 
         self.ed_steam = QLineEdit(cfg.steam_launch_cmd)
         comp_row = QHBoxLayout()
         self.ed_comp = QLineEdit(cfg.companion_cmd)
-        self.ed_comp.setPlaceholderText("Optional: path to VRCX-0 AppImage or script")
-        btn_browse = QPushButton("Browse...")
-        btn_browse.clicked.connect(self._browse_companion)
+        self.btn_browse = QPushButton()
+        self.btn_browse.clicked.connect(self._browse_companion)
         comp_row.addWidget(self.ed_comp, 1)
-        comp_row.addWidget(btn_browse)
+        comp_row.addWidget(self.btn_browse)
 
-        self.ed_wayvr_bin = QLineEdit(cfg.wayvr_bin)
-
+        self.lbl_game_cmd = QLabel()
+        self.lbl_comp_cmd = QLabel()
         form.addRow("", self.chk_wayvr)
         form.addRow("", self.chk_osc)
         form.addRow("", self.chk_game)
-        form.addRow("VR Game Command:", self.ed_steam)
-        form.addRow("Companion App:", comp_row)
-        form.addRow("WayVR Binary:", self.ed_wayvr_bin)
+        form.addRow(self.lbl_game_cmd, self.ed_steam)
+        form.addRow(self.lbl_comp_cmd, comp_row)
 
         btn_row = QHBoxLayout()
-        btn_save = QPushButton("Save Session Settings")
-        btn_save.setObjectName("Primary")
-        btn_save.clicked.connect(self._save)
-        btn_hook = QPushButton("Write `vr-deck session-hook` into WiVRn config.json")
-        btn_hook.clicked.connect(on_wire_hook)
-        btn_row.addWidget(btn_save)
-        btn_row.addWidget(btn_hook)
+        self.btn_save = QPushButton()
+        self.btn_save.setObjectName("Primary")
+        self.btn_save.clicked.connect(self._save)
+        self.btn_hook = QPushButton()
+        self.btn_hook.clicked.connect(on_wire_hook)
+        btn_row.addWidget(self.btn_save)
+        btn_row.addWidget(self.btn_hook)
         btn_row.addStretch(1)
         form.addRow("", btn_row)
-        root.addWidget(cfg_box)
+        root.addWidget(self.cfg_box)
 
-        wayvr_tweaks = QGroupBox("WayVR Watch & Input Tweaks (~/.config/wayvr/conf.d)")
-        t_form = QFormLayout(wayvr_tweaks)
+        self.tweaks_box = QGroupBox()
+        t_form = QFormLayout(self.tweaks_box)
+        t_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        t_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        t_form.setSpacing(10)
+
         self.ed_tz = QLineEdit("Europe/Moscow, Asia/Vladivostok")
         self.ed_kbd = QLineEdit("us, ru")
         self._load_wayvr_tweaks()
-        t_form.addRow("Watch Timezones (comma):", self.ed_tz)
-        t_form.addRow("Keyboard Layouts (comma):", self.ed_kbd)
-        btn_apply_tweaks = QPushButton("Apply to WayVR Config & Restart Overlay if Active")
-        btn_apply_tweaks.clicked.connect(lambda: self._save_wayvr_tweaks(on_start_wayvr))
-        t_form.addRow("", btn_apply_tweaks)
-        root.addWidget(wayvr_tweaks)
+        self.lbl_tz = QLabel()
+        self.lbl_kbd = QLabel()
+        self.btn_apply_tweaks = QPushButton()
+        self.btn_apply_tweaks.clicked.connect(lambda: self._save_wayvr_tweaks(on_start_wayvr))
+
+        t_form.addRow(self.lbl_tz, self.ed_tz)
+        t_form.addRow(self.lbl_kbd, self.ed_kbd)
+        t_form.addRow("", self.btn_apply_tweaks)
+        root.addWidget(self.tweaks_box)
         root.addStretch(1)
 
+        scroll.setWidget(body)
+        outer.addWidget(scroll)
+        self.retranslate(detect_language(cfg.language))
+
+    def retranslate(self, lang: str) -> None:
+        self.status_box.setTitle(tr(lang, "vr.status_group"))
+        title_map = {
+            "wivrn_server": "vr.srv",
+            "wivrn_dash": "vr.dash",
+            "wayvr": "vr.wayvr",
+            "vrchat": "vr.vrc",
+            "companion": "vr.comp",
+            "ext_osc": "vr.ext_osc",
+        }
+        for k, tkey in title_map.items():
+            self._pill_labels[k].setText(tr(lang, tkey))
+
+        self.actions_box.setTitle(tr(lang, "vr.controls_group"))
+        self.btn_start_all.setText(tr(lang, "vr.btn_start_all"))
+        self.btn_wayvr.setText(tr(lang, "vr.btn_wayvr"))
+        self.btn_vrc.setText(tr(lang, "vr.btn_vrc"))
+        self.btn_dash.setText(tr(lang, "vr.btn_dash"))
+        self.btn_stop.setText(tr(lang, "vr.btn_stop"))
+
+        self.cfg_box.setTitle(tr(lang, "vr.hook_group"))
+        self.chk_wayvr.setText(tr(lang, "vr.auto_wayvr"))
+        self.chk_osc.setText(tr(lang, "vr.auto_osc"))
+        self.chk_game.setText(tr(lang, "vr.auto_vrc"))
+        self.lbl_game_cmd.setText(tr(lang, "vr.game_cmd"))
+        self.lbl_comp_cmd.setText(tr(lang, "vr.comp_cmd"))
+        self.ed_comp.setPlaceholderText(tr(lang, "vr.comp_ph"))
+        self.btn_browse.setText(tr(lang, "vr.browse"))
+        self.btn_save.setText(tr(lang, "vr.save_session"))
+        self.btn_hook.setText(tr(lang, "vr.write_compact"))
+
+        self.tweaks_box.setTitle(tr(lang, "vr.tweaks_group"))
+        self.lbl_tz.setText(tr(lang, "vr.tz_lbl"))
+        self.lbl_kbd.setText(tr(lang, "vr.kbd_lbl"))
+        self.btn_apply_tweaks.setText(tr(lang, "vr.apply_tweaks"))
+        self.update_status(self._last_status)
+
     def _browse_companion(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Select Companion Executable (e.g., VRCX-0 AppImage)", str(Path.home())
-        )
+        path, _ = QFileDialog.getOpenFileName(self, "VRCX-0 / Companion", str(Path.home()))
         if path:
             self.ed_comp.setText(path)
 
@@ -175,7 +224,6 @@ class VrSessionTab(QWidget):
         cfg.auto_launch_game = self.chk_game.isChecked()
         cfg.steam_launch_cmd = self.ed_steam.text().strip() or "steam steam://launch/438100/VR"
         cfg.companion_cmd = self.ed_comp.text().strip()
-        cfg.wayvr_bin = self.ed_wayvr_bin.text().strip() or "~/.local/bin/wayvr"
         self._on_save_config(cfg)
         self._on_log("[session] saved VR launch settings")
 
@@ -205,7 +253,7 @@ class VrSessionTab(QWidget):
                 if isinstance(loaded, dict):
                     data = loaded
             except Exception as exc:
-                self._on_log(f"[wayvr-cfg] cannot parse {p}: {exc}")
+                self._on_log(f"[wayvr-cfg] parse error {p}: {exc}")
                 return
         tz = [x.strip() for x in self.ed_tz.text().split(",") if x.strip()]
         kbd = [x.strip() for x in self.ed_kbd.text().split(",") if x.strip()]
@@ -217,18 +265,20 @@ class VrSessionTab(QWidget):
         tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
         os.chmod(tmp, 0o644)
         tmp.replace(p)
-        self._on_log(f"[wayvr-cfg] updated {p} (timezones={tz}, keyboard_layouts={kbd})")
-        if self._pills["wayvr"].text() == "RUNNING":
+        self._on_log(f"[wayvr-cfg] updated timezones={tz}, keyboard_layouts={kbd}")
+        if self._last_status.wayvr_active:
             on_restart_wayvr()
 
     def update_status(self, st: VrStatus) -> None:
+        self._last_status = st
+        lang = detect_language(self._get_config().language)
         mapping = {
-            "wivrn_server": (st.wivrn_server_active, "ONLINE", "OFFLINE", "ok", "muted"),
-            "wivrn_dash": (st.wivrn_dashboard_active, "OPEN", "CLOSED", "info", "muted"),
-            "wayvr": (st.wayvr_active, "RUNNING", "STOPPED", "ok", "muted"),
-            "vrchat": (st.vrchat_active, "IN GAME", "NOT RUNNING", "ok", "muted"),
-            "companion": (st.companion_active, "ACTIVE", "IDLE", "info", "muted"),
-            "ext_osc": (st.external_osc_active, "EXTERNAL", "NONE", "warn", "muted"),
+            "wivrn_server": (st.wivrn_server_active, "vr.on", "vr.off", "ok", "muted"),
+            "wivrn_dash": (st.wivrn_dashboard_active, "vr.open", "vr.closed", "info", "muted"),
+            "wayvr": (st.wayvr_active, "vr.running", "vr.stopped", "ok", "muted"),
+            "vrchat": (st.vrchat_active, "vr.ingame", "vr.idle", "ok", "muted"),
+            "companion": (st.companion_active, "vr.active", "vr.idle", "info", "muted"),
+            "ext_osc": (st.external_osc_active, "vr.external", "vr.none", "warn", "muted"),
         }
-        for key, (flag, on_txt, off_txt, on_st, off_st) in mapping.items():
-            self._pills[key].set_state(on_st if flag else off_st, on_txt if flag else off_txt)
+        for key, (flag, on_k, off_k, on_st, off_st) in mapping.items():
+            self._pills[key].set_state(on_st if flag else off_st, tr(lang, on_k if flag else off_k))

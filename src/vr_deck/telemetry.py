@@ -1,4 +1,4 @@
-"""Local PC hardware (CPU/GPU/temps/RAPL power) and WiVRn/Monado headset battery telemetry."""
+"""Local PC hardware (Intel + AMD CPU/GPU/temps/power) and WiVRn headset battery telemetry."""
 from __future__ import annotations
 
 import ctypes
@@ -6,6 +6,7 @@ import glob
 import os
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 
@@ -21,6 +22,7 @@ class SystemTelemetry:
     gpu_pct: Optional[int] = None
     gpu_temp_c: Optional[int] = None
     gpu_power_w: Optional[float] = None
+    gpu_vendor: str = "unknown"
     hmd_battery_pct: Optional[int] = None
     hmd_charging: bool = False
 
@@ -33,42 +35,62 @@ def _read_int_file(path: str) -> Optional[int]:
         return None
 
 
-def _find_coretemp_sensor() -> Optional[str]:
-    """Locate Intel/AMD CPU package temperature sysfs file, preferring Package/Tctl/Tdie."""
+def _read_text(path: str) -> str:
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def detect_cpu_vendor() -> str:
+    txt = _read_text("/proc/cpuinfo").lower()
+    if "authenticamd" in txt:
+        return "amd"
+    if "genuineintel" in txt:
+        return "intel"
+    return "unknown"
+
+
+def _find_hwmon_sensor(drivers: tuple[str, ...], file_prefix: str, preferred_labels: tuple[str, ...]) -> Optional[str]:
+    """Locate a sysfs hwmon sensor matching driver names and optional *_label substrings."""
     for name_path in sorted(glob.glob("/sys/class/hwmon/hwmon*/name")):
-        try:
-            with open(name_path, "r", encoding="utf-8") as fh:
-                name = fh.read().strip()
-        except OSError:
-            continue
-        if name not in ("coretemp", "k10temp", "zenpower"):
+        if _read_text(name_path) not in drivers:
             continue
         hwmon_dir = os.path.dirname(name_path)
-        for label_path in sorted(glob.glob(os.path.join(hwmon_dir, "temp*_label"))):
-            try:
-                with open(label_path, "r", encoding="utf-8") as fh:
-                    label = fh.read().strip().lower()
-            except OSError:
-                continue
-            if "package" in label or "tctl" in label or "tdie" in label:
-                inp = label_path[:-6] + "_input"
-                if os.path.exists(inp):
-                    return inp
-        t1 = os.path.join(hwmon_dir, "temp1_input")
-        if os.path.exists(t1):
-            return t1
+        for label_path in sorted(glob.glob(os.path.join(hwmon_dir, f"{file_prefix}*_label"))):
+            label = _read_text(label_path).lower()
+            if any(key in label for key in preferred_labels):
+                base = label_path[:-6]
+                for suffix in ("_input", "_average"):
+                    cand = base + suffix
+                    if os.path.exists(cand):
+                        return cand
+        for fallback in sorted(glob.glob(os.path.join(hwmon_dir, f"{file_prefix}1_*"))):
+            if fallback.endswith(("_input", "_average")):
+                return fallback
     return None
 
 
 class CPUMonitor:
-    """Track CPU load % (/proc/stat), package temp (hwmon), and RAPL power (if readable)."""
+    """Track CPU load % (/proc/stat), temp (coretemp/k10temp/zenpower), and power (RAPL or AMD hwmon)."""
 
     RAPL_DIR = "/sys/class/powercap/intel-rapl:0"
 
     def __init__(self) -> None:
+        self.vendor = detect_cpu_vendor()
         self._prev_total: Optional[int] = None
         self._prev_idle: Optional[int] = None
-        self._temp_path = _find_coretemp_sensor()
+        self._temp_path = _find_hwmon_sensor(
+            ("coretemp", "k10temp", "zenpower", "zenergy"),
+            "temp",
+            ("package", "tctl", "tdie"),
+        )
+        self._hwmon_power_path = _find_hwmon_sensor(
+            ("zenpower", "zenergy", "amd_energy", "fam15h_power"),
+            "power",
+            ("package", "core", "soc", "svi"),
+        )
         self._rapl_energy_path = os.path.join(self.RAPL_DIR, "energy_uj")
         self._rapl_max_range = _read_int_file(os.path.join(self.RAPL_DIR, "max_energy_range_uj"))
         self._prev_uj: Optional[int] = None
@@ -78,11 +100,7 @@ class CPUMonitor:
         self._sample_rapl_watts()
 
     def _sample_cpu_pct(self) -> Optional[int]:
-        try:
-            with open("/proc/stat", "r", encoding="utf-8") as fh:
-                line = fh.readline()
-        except OSError:
-            return None
+        line = _read_text("/proc/stat").splitlines()[0] if os.path.exists("/proc/stat") else ""
         parts = line.split()
         if len(parts) < 5 or parts[0] != "cpu":
             return None
@@ -97,8 +115,7 @@ class CPUMonitor:
         self._prev_total, self._prev_idle = total, idle
         if dt_total <= 0:
             return None
-        busy = max(0.0, min(100.0, 100.0 * (dt_total - dt_idle) / dt_total))
-        return int(round(busy))
+        return int(round(max(0.0, min(100.0, 100.0 * (dt_total - dt_idle) / dt_total))))
 
     def _sample_temp_c(self) -> Optional[int]:
         if not self._temp_path:
@@ -134,16 +151,35 @@ class CPUMonitor:
         if dt <= 0.05 or duj < 0:
             return None
         watts = (duj / 1_000_000.0) / dt
-        if watts > 600.0:
+        return round(watts, 1) if watts <= 600.0 else None
+
+    def _sample_hwmon_watts(self) -> Optional[float]:
+        if not self._hwmon_power_path:
             return None
-        return round(watts, 1)
+        uw = _read_int_file(self._hwmon_power_path)
+        if uw is None or uw < 0:
+            return None
+        watts = uw / 1_000_000.0
+        return round(watts, 1) if watts <= 600.0 else None
 
     def read(self) -> tuple[Optional[int], Optional[int], Optional[float]]:
-        return self._sample_cpu_pct(), self._sample_temp_c(), self._sample_rapl_watts()
+        pwr = self._sample_rapl_watts()
+        if pwr is None:
+            pwr = self._sample_hwmon_watts()
+        return self._sample_cpu_pct(), self._sample_temp_c(), pwr
+
+
+def find_amd_gpu_sysfs() -> Optional[Path]:
+    """Return sysfs device directory for the first AMD discrete/integrated Radeon GPU."""
+    for card in sorted(Path("/sys/class/drm").glob("card[0-9]*/device")):
+        if _read_text(str(card / "vendor")).lower() == "0x1002":
+            if (card / "gpu_busy_percent").exists() or list((card / "hwmon").glob("hwmon*")):
+                return card
+    return None
 
 
 class GPUMonitor:
-    """In-process NVIDIA NVML telemetry via ctypes (libnvidia-ml.so.1)."""
+    """Unified GPU monitor supporting NVIDIA (NVML) and AMD Radeon (amdgpu DRM/hwmon sysfs)."""
 
     NVML_TEMPERATURE_GPU = 0
 
@@ -152,9 +188,15 @@ class GPUMonitor:
         self._nvml = None
         self._handle = None
         self._initialized = False
-        self._try_init()
+        self._amd_dev: Optional[Path] = None
+        self._amd_temp_path: Optional[str] = None
+        self._amd_power_path: Optional[str] = None
+        self.vendor = "unknown"
 
-    def _try_init(self) -> bool:
+        if not self._try_init_nvml():
+            self._init_amd()
+
+    def _try_init_nvml(self) -> bool:
         if self._initialized and self._handle is not None:
             return True
         try:
@@ -172,10 +214,7 @@ class GPUMonitor:
                     ctypes.POINTER(_NvmlUtilization),
                 ]
                 nv.nvmlDeviceGetUtilizationRates.restype = ctypes.c_int
-                nv.nvmlDeviceGetPowerUsage.argtypes = [
-                    ctypes.c_void_p,
-                    ctypes.POINTER(ctypes.c_uint),
-                ]
+                nv.nvmlDeviceGetPowerUsage.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)]
                 nv.nvmlDeviceGetPowerUsage.restype = ctypes.c_int
                 nv.nvmlDeviceGetTemperature.argtypes = [
                     ctypes.c_void_p,
@@ -194,17 +233,45 @@ class GPUMonitor:
                 return False
             self._handle = handle
             self._initialized = True
+            self.vendor = "nvidia"
             return True
         except Exception:
             self._handle = None
             self._initialized = False
             return False
 
-    def read(self) -> tuple[Optional[int], Optional[int], Optional[float]]:
-        if not self._try_init():
-            return None, None, None
-        assert self._nvml is not None and self._handle is not None
+    def _init_amd(self) -> bool:
+        dev = find_amd_gpu_sysfs()
+        if dev is None:
+            return False
+        self._amd_dev = dev
+        self.vendor = "amd"
+        hwmons = sorted((dev / "hwmon").glob("hwmon*"))
+        if hwmons:
+            hm = hwmons[0]
+            for idx in ("1", "2", "3"):
+                label = _read_text(str(hm / f"temp{idx}_label")).lower()
+                cand = hm / f"temp{idx}_input"
+                if cand.exists() and ("edge" in label or "junction" in label or idx == "1"):
+                    self._amd_temp_path = str(cand)
+                    if "edge" in label:
+                        break
+            for pfile in ("power1_average", "power1_input"):
+                pcand = hm / pfile
+                if pcand.exists():
+                    self._amd_power_path = str(pcand)
+                    break
+        return True
 
+    def read(self) -> tuple[Optional[int], Optional[int], Optional[float]]:
+        if self.vendor == "nvidia" or self._try_init_nvml():
+            return self._read_nvml()
+        if self._amd_dev is not None or self._init_amd():
+            return self._read_amd()
+        return None, None, None
+
+    def _read_nvml(self) -> tuple[Optional[int], Optional[int], Optional[float]]:
+        assert self._nvml is not None and self._handle is not None
         gpu_pct: Optional[int] = None
         temp_c: Optional[int] = None
         power_w: Optional[float] = None
@@ -230,6 +297,15 @@ class GPUMonitor:
             self._initialized = False
             self._handle = None
         return gpu_pct, temp_c, power_w
+
+    def _read_amd(self) -> tuple[Optional[int], Optional[int], Optional[float]]:
+        assert self._amd_dev is not None
+        busy = _read_int_file(str(self._amd_dev / "gpu_busy_percent"))
+        temp_milli = _read_int_file(self._amd_temp_path) if self._amd_temp_path else None
+        temp_c = int(round(temp_milli / 1000.0)) if temp_milli is not None else None
+        pwr_uw = _read_int_file(self._amd_power_path) if self._amd_power_path else None
+        power_w = round(pwr_uw / 1_000_000.0, 1) if pwr_uw is not None else None
+        return busy, temp_c, power_w
 
     def close(self) -> None:
         if self._nvml is not None and self._initialized:
@@ -389,7 +465,7 @@ class HeadsetBatteryMonitor:
 
 
 class TelemetryCollector:
-    """Unified collector for CPU, GPU, and WiVRn headset battery."""
+    """Unified collector for Intel/AMD CPU, NVIDIA/AMD GPU, and WiVRn headset battery."""
 
     def __init__(self) -> None:
         self.cpu = CPUMonitor()
@@ -399,6 +475,10 @@ class TelemetryCollector:
     @property
     def rapl_denied(self) -> bool:
         return self.cpu.rapl_denied
+
+    @property
+    def gpu_vendor(self) -> str:
+        return self.gpu.vendor
 
     def sample(self) -> SystemTelemetry:
         cpu_pct, cpu_temp, cpu_power = self.cpu.read()
@@ -411,6 +491,7 @@ class TelemetryCollector:
             gpu_pct=gpu_pct,
             gpu_temp_c=gpu_temp,
             gpu_power_w=gpu_power,
+            gpu_vendor=self.gpu.vendor,
             hmd_battery_pct=hmd[0] if hmd is not None else None,
             hmd_charging=hmd[1] if hmd is not None else False,
         )
@@ -420,13 +501,21 @@ class TelemetryCollector:
         self.hmd.close()
 
 
-def _format_hw_line(label: str, pct: Optional[int], watts: Optional[float], temp_c: Optional[int]) -> str:
-    parts = [f"{label} {pct}%" if pct is not None else f"{label} --"]
+def _format_hw_line(
+    label: str,
+    pct: Optional[int],
+    watts: Optional[float],
+    temp_c: Optional[int],
+    *,
+    compact: bool = False,
+) -> str:
+    sep = " " if compact else " \u00b7 "
+    parts = [f"{label}{pct}%" if compact and pct is not None else (f"{label} {pct}%" if pct is not None else f"{label} --")]
     if watts is not None:
         parts.append(f"{int(round(watts))}W")
     if temp_c is not None:
-        parts.append(f"{temp_c}\u00b0C")
-    return " \u00b7 ".join(parts)
+        parts.append(f"{temp_c}\u00b0" if compact else f"{temp_c}\u00b0C")
+    return sep.join(parts)
 
 
 def format_vrchat_chatbox(
@@ -438,6 +527,7 @@ def format_vrchat_chatbox(
     show_cpu: bool = True,
     show_gpu: bool = True,
     custom_note: str = "",
+    compact: bool = False,
 ) -> str:
     """Format compact multi-line VRChat Chatbox text (<= 144 chars, BMP glyphs only)."""
     lines: list[str] = []
@@ -446,13 +536,30 @@ def format_vrchat_chatbox(
 
     top_parts: list[str] = []
     if show_hr:
-        top_parts.append(f"\u2665 {bpm} BPM" if bpm and bpm > 0 else "\u2665 --")
+        if compact:
+            top_parts.append(f"\u2665{bpm}" if bpm and bpm > 0 else "\u2665--")
+        else:
+            top_parts.append(f"\u2665 {bpm} BPM" if bpm and bpm > 0 else "\u2665 --")
     if show_hmd:
         if stats is not None and stats.hmd_battery_pct is not None:
             chg = "+" if stats.hmd_charging else ""
-            top_parts.append(f"VR {stats.hmd_battery_pct}%{chg}")
+            top_parts.append(f"VR{stats.hmd_battery_pct}%{chg}" if compact else f"VR {stats.hmd_battery_pct}%{chg}")
         else:
-            top_parts.append("VR --")
+            top_parts.append("VR--" if compact else "VR --")
+
+    if compact:
+        hw_inline: list[str] = []
+        if stats is not None:
+            if show_cpu:
+                hw_inline.append(_format_hw_line("CPU", stats.cpu_pct, stats.cpu_power_w, stats.cpu_temp_c, compact=True))
+            if show_gpu:
+                hw_inline.append(_format_hw_line("GPU", stats.gpu_pct, stats.gpu_power_w, stats.gpu_temp_c, compact=True))
+        if top_parts:
+            lines.append(" ".join(top_parts))
+        if hw_inline:
+            lines.append(" | ".join(hw_inline))
+        return "\n".join(lines)[:144]
+
     if top_parts:
         lines.append("  |  ".join(top_parts))
 

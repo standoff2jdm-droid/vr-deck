@@ -8,10 +8,10 @@ import sys
 import threading
 
 from .config import load_config, save_config
-from .miband7_ble import parse_auth_key, scan_miband_devices
+from .miband7_ble import parse_auth_key, scan_ble_hr_devices
 from .osc_service import OscBridgeEngine
 from .preflight import run_preflight_checks
-from .vr_session import run_wivrn_session_hook
+from .vr_session import run_wivrn_session_hook, write_compact_wivrn_session_sh
 
 
 def _run_osc_headless(args: argparse.Namespace) -> int:
@@ -27,7 +27,10 @@ def _run_osc_headless(args: argparse.Namespace) -> int:
     if args.port:
         cfg.http_port = args.port
     if args.mac:
-        cfg.miband7_mac = args.mac.strip().upper()
+        if cfg.hr_source == "ble_hr":
+            cfg.ble_hr_mac = args.mac.strip().upper()
+        else:
+            cfg.miband7_mac = args.mac.strip().upper()
     if args.auth_key:
         cfg.miband7_auth_key = parse_auth_key(args.auth_key).hex()
     if args.timeout:
@@ -40,10 +43,9 @@ def _run_osc_headless(args: argparse.Namespace) -> int:
         cfg.enable_stats = False
 
     if getattr(args, "scan", False):
-        matches = asyncio.run(scan_miband_devices())
-        for is_huami, rssi, addr, name, uuids in matches:
-            tag = "[MiBand/Huami]" if is_huami else "[Other]       "
-            print(f"{tag} {addr}  RSSI={rssi:>4}  {name}  uuids={uuids}")
+        matches = asyncio.run(scan_ble_hr_devices())
+        for kind, rssi, addr, name, uuids in matches:
+            print(f"[{kind:7}] {addr}  RSSI={rssi:>4}  {name}  uuids={uuids}")
         return 0
 
     if getattr(args, "save_miband7", False):
@@ -68,15 +70,15 @@ def _run_osc_headless(args: argparse.Namespace) -> int:
 
 
 def _add_osc_args(ap: argparse.ArgumentParser) -> None:
-    ap.add_argument("--source", choices=["miband7", "pulsoid", "http", "fake"])
+    ap.add_argument("--source", choices=["miband7", "ble_hr", "pulsoid", "http", "fake", "none"])
     ap.add_argument("--vrchat", help="VRChat OSC host:port (default 127.0.0.1:9000)")
     ap.add_argument("--bind", help="HTTP HR listener bind address")
     ap.add_argument("--port", type=int, help="HTTP HR listener port")
-    ap.add_argument("--mac", help="Mi Band 7 Bluetooth MAC")
-    ap.add_argument("--auth-key", help="32-char hex Huami Auth Key")
-    ap.add_argument("--scan", action="store_true", help="Scan nearby Mi Band 7 BLE advertisers")
+    ap.add_argument("--mac", help="Bluetooth MAC address")
+    ap.add_argument("--auth-key", help="32-char hex Huami Auth Key (Mi Band 7)")
+    ap.add_argument("--scan", action="store_true", help="Scan nearby BLE HR / Mi Band 7 devices")
     ap.add_argument("--save-miband7", action="store_true", help="Persist Mi Band 7 MAC/Auth Key")
-    ap.add_argument("--debug", action="store_true", help="Verbose Mi Band 7 BLE frames")
+    ap.add_argument("--debug", action="store_true", help="Verbose BLE debug frames")
     ap.add_argument("--timeout", type=float, help="Seconds before HR resets to 0")
     ap.add_argument("--no-chatbox", action="store_true")
     ap.add_argument("--no-params", action="store_true")
@@ -84,7 +86,7 @@ def _add_osc_args(ap: argparse.ArgumentParser) -> None:
 
 
 def main_osc(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="vr-deck-osc", description="Headless VRChat OSC + Mi Band 7 bridge")
+    ap = argparse.ArgumentParser(prog="vr-deck-osc", description="Headless VRChat OSC + HR telemetry bridge")
     _add_osc_args(ap)
     return _run_osc_headless(ap.parse_args(argv))
 
@@ -93,6 +95,10 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "session-hook":
         return run_wivrn_session_hook(load_config())
+    if argv and argv[0] == "write-hook":
+        ok, msg = write_compact_wivrn_session_sh(load_config())
+        print(msg)
+        return 0 if ok else 1
     if argv and argv[0] == "preflight":
         cfg = load_config()
         for res in run_preflight_checks(cfg):

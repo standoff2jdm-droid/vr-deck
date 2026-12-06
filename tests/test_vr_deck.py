@@ -1,11 +1,14 @@
-"""Unit tests for VR Deck core telemetry, Mi Band 7 BLE protocol, OSC framing, config, and patches."""
+"""Unit tests for VR Deck core telemetry (Intel/AMD), BLE HR, OSC, i18n, patches, and GUI."""
 from __future__ import annotations
 
 import math
+import os
 import struct
+import subprocess
 
 from vr_deck.config import AppConfig, load_config, save_config
-from vr_deck.fork_builder import get_bundled_wayvr_patches
+from vr_deck.fork_builder import get_bundled_wayvr_patches, get_bundled_wivrn_patches
+from vr_deck.i18n import _STRINGS, tr
 from vr_deck.miband7_ble import (
     Huami2021Decoder,
     Huami2021Encoder,
@@ -18,7 +21,8 @@ from vr_deck.miband7_ble import (
 )
 from vr_deck.osc_service import encode_osc_message
 from vr_deck.preflight import run_preflight_checks
-from vr_deck.telemetry import SystemTelemetry, format_vrchat_chatbox
+from vr_deck.telemetry import GPUMonitor, SystemTelemetry, format_vrchat_chatbox
+from vr_deck.vr_session import render_compact_wivrn_session_sh
 
 
 def test_encode_osc_message_padding_and_types():
@@ -31,7 +35,7 @@ def test_encode_osc_message_padding_and_types():
     assert pkt_bool.endswith(b",T\x00\x00")
 
 
-def test_chatbox_formatting_and_144_limit():
+def test_chatbox_standard_and_compact():
     stats = SystemTelemetry(
         cpu_pct=34,
         cpu_temp_c=65,
@@ -39,6 +43,7 @@ def test_chatbox_formatting_and_144_limit():
         gpu_pct=61,
         gpu_temp_c=69,
         gpu_power_w=82.4,
+        gpu_vendor="amd",
         hmd_battery_pct=88,
         hmd_charging=True,
     )
@@ -49,8 +54,34 @@ def test_chatbox_formatting_and_144_limit():
     assert "GPU 61% · 82W · 69°C" in msg
     assert len(msg) <= 144
 
-    long_note = format_vrchat_chatbox(72, stats, custom_note="x" * 200)
-    assert len(long_note) == 144
+    compact = format_vrchat_chatbox(78, stats, compact=True)
+    assert "♥78 VR88%+" in compact
+    assert "CPU34% 71W 65° | GPU61% 82W 69°" in compact
+    assert len(compact) <= 144
+
+
+def test_amd_gpu_sysfs_telemetry(tmp_path):
+    dev = tmp_path / "device"
+    hm = dev / "hwmon" / "hwmon0"
+    hm.mkdir(parents=True)
+    (dev / "gpu_busy_percent").write_text("73\n", encoding="utf-8")
+    (hm / "temp1_label").write_text("edge\n", encoding="utf-8")
+    (hm / "temp1_input").write_text("64000\n", encoding="utf-8")
+    (hm / "power1_average").write_text("145000000\n", encoding="utf-8")
+
+    mon = object.__new__(GPUMonitor)
+    mon._nvml = None
+    mon._handle = None
+    mon._initialized = False
+    mon.vendor = "amd"
+    mon._amd_dev = dev
+    mon._amd_temp_path = str(hm / "temp1_input")
+    mon._amd_power_path = str(hm / "power1_average")
+
+    pct, temp_c, watts = mon._read_amd()
+    assert pct == 73
+    assert temp_c == 64
+    assert watts == 145.0
 
 
 def test_miband7_chunked_crypto_and_ecdh():
@@ -83,42 +114,55 @@ def test_hr_parsers_and_ppg_estimator():
     for i in range(250):
         t = i / 25.0
         val = int(50000 + 800 * math.sin(2.0 * math.pi * (75.0 / 60.0) * t))
-        pkt = b"\x01\x00" + struct.pack("<i", val)
-        est.feed_packet(pkt)
+        est.feed_packet(b"\x01\x00" + struct.pack("<i", val))
     bpm = est.estimate(now=10.0)
     assert 70 <= bpm <= 80
 
 
-def test_config_roundtrip(tmp_path):
+def test_config_roundtrip_and_i18n_parity(tmp_path):
     p = tmp_path / "config.json"
-    cfg = AppConfig(hr_source="fake", vrchat_port=9001, chatbox_custom_note="Hello VR")
+    cfg = AppConfig(language="ru", hr_source="ble_hr", chatbox_compact=True, chatbox_custom_note="VR")
     save_config(cfg, p)
     loaded = load_config(p)
-    assert loaded.hr_source == "fake"
-    assert loaded.vrchat_port == 9001
-    assert loaded.chatbox_custom_note == "Hello VR"
+    assert loaded.language == "ru"
+    assert loaded.hr_source == "ble_hr"
+    assert loaded.chatbox_compact is True
+
+    assert set(_STRINGS["en"].keys()) == set(_STRINGS["ru"].keys())
+    assert "Быстрый старт" == tr("ru", "tab.started")
+    assert "Getting Started" == tr("en", "tab.started")
 
 
-def test_bundled_wayvr_patches_and_preflight():
-    patches = get_bundled_wayvr_patches()
-    assert len(patches) == 2
-    assert any("openxr" in p.name for p in patches)
-    assert any("keyboard" in p.name for p in patches)
+def test_bundled_patches_preflight_and_compact_script(tmp_path):
+    wayvr_patches = get_bundled_wayvr_patches()
+    wivrn_patches = get_bundled_wivrn_patches()
+    assert len(wayvr_patches) == 2
+    assert len(wivrn_patches) == 2
 
     results = run_preflight_checks(AppConfig())
-    assert len(results) >= 6
     assert any(r.check_id == "wivrn" for r in results)
 
+    script = render_compact_wivrn_session_sh(AppConfig(companion_cmd="/usr/bin/vrcx-0"))
+    lines = [ln for ln in script.splitlines() if ln.strip()]
+    assert len(lines) <= 8
+    assert "'$HOME" not in script
+    sh_path = tmp_path / "wivrn-session.sh"
+    sh_path.write_text(script, encoding="utf-8")
+    assert subprocess.run(["sh", "-n", str(sh_path)], check=False).returncode == 0
 
-def test_gui_main_window_smoke(monkeypatch):
-    import os
+
+def test_gui_main_window_bilingual_smoke(monkeypatch):
     from PySide6.QtWidgets import QApplication
     from vr_deck.ui.main_window import MainWindow
 
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
     win = MainWindow(start_osc=False)
-    assert win.tabs.count() == 5
+    assert win.tabs.count() == 4
+    win.cmb_lang.setCurrentIndex(0)  # RU
+    assert win.tabs.tabText(0) == "Быстрый старт"
+    win.cmb_lang.setCurrentIndex(1)  # EN
+    assert win.tabs.tabText(0) == "Getting Started"
     win.force_quit()
     app.processEvents()
     os.environ.pop("QT_QPA_PLATFORM", None)

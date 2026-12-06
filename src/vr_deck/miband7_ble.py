@@ -333,8 +333,12 @@ def parse_services_list(payload: bytes) -> dict[int, bool]:
     return services
 
 
-async def scan_miband_devices(timeout: float = 6.0):
-    """Discover nearby Mi Band 7 / Huami BLE advertisers."""
+async def scan_ble_hr_devices(timeout: float = 6.0):
+    """Discover nearby Mi Band 7 / Huami AND standard BLE HR (0x180D) devices.
+
+    Returns list of (category, rssi, addr, name, uuids) where category is
+    'miband7' | 'ble_hr' | 'other'.
+    """
     import bleak
 
     found = await bleak.BleakScanner.discover(timeout=timeout, return_adv=True)
@@ -345,9 +349,141 @@ async def scan_miband_devices(timeout: float = 6.0):
         is_huami = UUID_MIBAND_SERVICE in uuids or any(
             k in name.lower() for k in ("band 7", "band7", "xiaomi", "mi smart", "amazfit")
         )
-        matches.append((is_huami, adv.rssi or -999, addr, name or "<no name>", uuids))
-    matches.sort(key=lambda x: (not x[0], -x[1]))
+        is_std_hr = UUID_HR_SERVICE in uuids or any(
+            k in name.lower() for k in ("polar", "coospo", "garmin", "hrm", "heart")
+        )
+        kind = "miband7" if is_huami else ("ble_hr" if is_std_hr else "other")
+        matches.append((kind, adv.rssi or -999, addr, name or "<no name>", uuids))
+    rank = {"miband7": 0, "ble_hr": 1, "other": 2}
+    matches.sort(key=lambda x: (rank.get(x[0], 2), -x[1]))
     return matches
+
+
+async def scan_miband_devices(timeout: float = 6.0):
+    """Backwards-compatible scan helper returning (is_huami, rssi, addr, name, uuids)."""
+    rows = await scan_ble_hr_devices(timeout=timeout)
+    return [(kind == "miband7", rssi, addr, name, uuids) for kind, rssi, addr, name, uuids in rows]
+
+
+class GenericBLEHRMonitor:
+    """Standard Bluetooth SIG 0x180D / 0x2A37 Heart Rate monitor (no auth key needed)."""
+
+    def __init__(
+        self,
+        mac: Optional[str],
+        on_bpm: Callable[[int], None],
+        log_fn: Optional[Callable[[str], None]] = None,
+        stop_event: Optional[threading.Event] = None,
+    ) -> None:
+        self.mac = mac
+        self.on_bpm = on_bpm
+        self.log_fn = log_fn
+        self.stop_event = stop_event
+
+    def _log(self, msg: str) -> None:
+        if self.log_fn is not None:
+            self.log_fn(msg)
+        else:
+            print(msg, flush=True)
+
+    def _stopped(self) -> bool:
+        return self.stop_event is not None and self.stop_event.is_set()
+
+    async def _connect_once(self) -> None:
+        import bleak
+
+        target = self.mac
+        if not target:
+            rows = await scan_ble_hr_devices(timeout=6.0)
+            preferred = [r for r in rows if r[0] == "ble_hr"] or [r for r in rows if r[0] == "miband7"]
+            if not preferred:
+                self._log("[ble-hr] no standard 0x180D heart rate sensor found")
+                return
+            target = preferred[0][2]
+            self._log(f"[ble-hr] auto-selected {target} ({preferred[0][3]})")
+
+        disconnected = asyncio.Event()
+
+        def on_hr(_char, raw: bytearray) -> None:
+            bpm = parse_hr_measurement(bytes(raw))
+            if bpm > 0:
+                self.on_bpm(bpm)
+
+        self._log(f"[ble-hr] connecting to {target}...")
+        async with bleak.BleakClient(target, disconnected_callback=lambda _c: disconnected.set(), timeout=15.0) as client:
+            if client.services.get_characteristic(UUID_HR_MEASURE) is None:
+                raise RuntimeError("Device does not expose standard 0x2A37 HR characteristic")
+            await client.start_notify(UUID_HR_MEASURE, on_hr)
+            self._log("[ble-hr] subscribed to 0x2A37 heart rate notifications")
+            while not disconnected.is_set() and not self._stopped():
+                try:
+                    await asyncio.wait_for(disconnected.wait(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    pass
+
+    async def run_forever(self) -> None:
+        while not self._stopped():
+            try:
+                await self._connect_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._log(f"[ble-hr] {exc}")
+            for _ in range(30):
+                if self._stopped():
+                    break
+                await asyncio.sleep(0.1)
+
+
+async def test_hr_sensor_once(
+    source: str,
+    mac: str = "",
+    auth_key_hex: str = "",
+    timeout_sec: float = 14.0,
+) -> tuple[bool, str]:
+    """Connect to BLE HR sensor or Mi Band 7 once, wait for first BPM sample, and report status."""
+    stop_ev = threading.Event()
+    got_bpm: list[int] = []
+    last_err: list[str] = []
+
+    def on_bpm(val: int) -> None:
+        if val > 0:
+            got_bpm.append(val)
+            stop_ev.set()
+
+    def on_log(msg: str) -> None:
+        if any(k in msg.lower() for k in ("error", "invalid", "rejected", "not advertising", "not expose")):
+            last_err.append(msg)
+
+    target_mac = mac.strip().upper() or None
+    if source == "miband7":
+        key = parse_auth_key(auth_key_hex)
+        mon = MiBand7BLEMonitor(target_mac, key, on_bpm, log_fn=on_log, stop_event=stop_ev)
+    elif source == "ble_hr":
+        mon = GenericBLEHRMonitor(target_mac, on_bpm, log_fn=on_log, stop_event=stop_ev)
+    else:
+        return False, f"Unsupported BLE test source: {source}"
+
+    task = asyncio.create_task(mon.run_forever())
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_sec
+    try:
+        while not stop_ev.is_set() and loop.time() < deadline:
+            await asyncio.sleep(0.25)
+        stop_ev.set()
+        if got_bpm:
+            return True, f"OK — {got_bpm[-1]} BPM"
+        if last_err:
+            return False, last_err[-1]
+        return False, "Timed out waiting for heart rate reading (put watch on wrist & turn off phone BT)"
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
 
 
 def _moving_average(values: list[float], half_w: int) -> list[float]:

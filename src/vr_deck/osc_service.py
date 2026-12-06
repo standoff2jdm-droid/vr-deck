@@ -15,7 +15,7 @@ from typing import Callable, Optional
 from urllib.parse import parse_qs, urlparse
 
 from .config import AppConfig
-from .miband7_ble import MiBand7BLEMonitor, parse_auth_key
+from .miband7_ble import GenericBLEHRMonitor, MiBand7BLEMonitor, parse_auth_key
 from .telemetry import SystemTelemetry, TelemetryCollector, format_vrchat_chatbox
 
 
@@ -91,7 +91,6 @@ class OscBridgeEngine:
             return self._running
 
     def update_config(self, config: AppConfig) -> None:
-        """Hot-update display, chatbox toggles, interval, and OSC parameters."""
         with self._lock:
             self._config = config
 
@@ -240,6 +239,21 @@ class OscBridgeEngine:
         ).start()
         self._log(f"[miband7] direct BLE mode (mac={resolved_mac or 'auto'})")
 
+    def _start_ble_hr_source(self, mac: str) -> None:
+        resolved_mac = mac.strip().upper() or None
+        monitor = GenericBLEHRMonitor(
+            resolved_mac,
+            lambda bpm: self._hr_state.update(bpm=bpm, ts=time.time()),
+            log_fn=self._log,
+            stop_event=self._stop_ev,
+        )
+        threading.Thread(
+            target=lambda: asyncio.run(monitor.run_forever()),
+            daemon=True,
+            name="vr-deck-ble-hr",
+        ).start()
+        self._log(f"[ble-hr] standard 0x180D BLE mode (mac={resolved_mac or 'auto'})")
+
     def _run_loop(self) -> None:
         with self._lock:
             cfg = self._config
@@ -259,8 +273,12 @@ class OscBridgeEngine:
                 self._start_miband7_source(cfg.miband7_mac, cfg.miband7_auth_key)
             else:
                 self._log("[miband7] missing Auth Key; running hardware/HMD telemetry only")
+        elif source == "ble_hr":
+            self._start_ble_hr_source(cfg.ble_hr_mac or cfg.miband7_mac)
         elif source == "fake":
             self._log("[fake] simulating heart rate waveform")
+        elif source == "none":
+            self._log("[osc] heart rate disabled; hardware/HMD telemetry only")
 
         t0 = time.monotonic()
         rapl_warned = False
@@ -281,7 +299,8 @@ class OscBridgeEngine:
                     sim = int(80 + 20 * math.sin((time.monotonic() - t0) / 5.0))
                     self._hr_state.update(bpm=sim, ts=time.time())
 
-                ok = (time.time() - self._hr_state["ts"]) < max(3.0, cfg.hr_timeout_sec) and self._hr_state["bpm"] > 0
+                hr_enabled = cfg.hr_source != "none"
+                ok = hr_enabled and (time.time() - self._hr_state["ts"]) < max(3.0, cfg.hr_timeout_sec) and self._hr_state["bpm"] > 0
                 bpm = self._hr_state["bpm"] if ok else 0
                 stats = collector.sample() if collector is not None else None
 
@@ -293,15 +312,17 @@ class OscBridgeEngine:
 
                 target = (cfg.vrchat_host, int(cfg.vrchat_port))
                 if cfg.enable_params:
-                    param_msgs = [
-                        ("/avatar/parameters/HR", bpm),
-                        ("/avatar/parameters/onesHR", bpm % 10),
-                        ("/avatar/parameters/tensHR", (bpm // 10) % 10),
-                        ("/avatar/parameters/hundredsHR", bpm // 100),
-                        ("/avatar/parameters/HRPercent", min(bpm, 255) / 255.0),
-                        ("/avatar/parameters/isHRConnected", ok),
-                        ("/avatar/parameters/isHRActive", ok),
-                    ]
+                    param_msgs: list[tuple[str, object]] = []
+                    if hr_enabled:
+                        param_msgs.extend([
+                            ("/avatar/parameters/HR", bpm),
+                            ("/avatar/parameters/onesHR", bpm % 10),
+                            ("/avatar/parameters/tensHR", (bpm // 10) % 10),
+                            ("/avatar/parameters/hundredsHR", bpm // 100),
+                            ("/avatar/parameters/HRPercent", min(bpm, 255) / 255.0),
+                            ("/avatar/parameters/isHRConnected", ok),
+                            ("/avatar/parameters/isHRActive", ok),
+                        ])
                     if stats is not None:
                         if stats.hmd_battery_pct is not None:
                             param_msgs.append(("/avatar/parameters/HMDBattery", stats.hmd_battery_pct / 100.0))
@@ -317,11 +338,12 @@ class OscBridgeEngine:
                 msg = format_vrchat_chatbox(
                     bpm if ok else None,
                     stats,
-                    show_hr=cfg.chatbox_show_hr,
+                    show_hr=hr_enabled and cfg.chatbox_show_hr,
                     show_hmd=cfg.chatbox_show_hmd,
                     show_cpu=cfg.chatbox_show_cpu,
                     show_gpu=cfg.chatbox_show_gpu,
                     custom_note=cfg.chatbox_custom_note,
+                    compact=cfg.chatbox_compact,
                 )
                 if cfg.enable_chatbox and msg:
                     sock.sendto(encode_osc_message("/chatbox/input", msg, True, False), target)

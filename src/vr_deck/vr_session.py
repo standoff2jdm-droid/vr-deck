@@ -1,6 +1,7 @@
-"""VR runtime/process controller, WiVRn session hook, and incremental log tailers."""
+"""VR runtime/process controller, compact wivrn-session.sh generator, and log tailers."""
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
@@ -9,8 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from .config import AppConfig, xdg_state_home
-from .preflight import resolve_wayvr_bin
+from .config import AppConfig, WIVRN_CONFIG_FILE, WIVRN_SESSION_SCRIPT, xdg_state_home
+from .preflight import detect_gpu_vendor, resolve_wayvr_bin
 
 
 def state_dir() -> Path:
@@ -43,6 +44,72 @@ def is_gui_running() -> bool:
         return True
     except (OSError, ValueError):
         return False
+
+
+def _sh_path_expr(raw_path: str) -> str:
+    """Format a POSIX shell path expression expanding leading ~/ safely."""
+    p = raw_path.strip()
+    if p.startswith("~/"):
+        return '"$HOME"/' + shlex.quote(p[2:])
+    return shlex.quote(p)
+
+
+def render_compact_wivrn_session_sh(cfg: AppConfig) -> str:
+    """Render a tightly compressed POSIX wivrn-session.sh script from current config."""
+    lines = [
+        "#!/bin/sh",
+        'D="${XDG_STATE_HOME:-$HOME/.local/state}/wivrn"; mkdir -p "$D"',
+        'u(){ systemctl --user stop "$1" 2>/dev/null || true; systemctl --user reset-failed "$1" 2>/dev/null || true; }',
+    ]
+    if cfg.auto_start_wayvr:
+        lines.append(
+            f'u wayvr-overlay.service; : >"$D/wayvr.log"; B={_sh_path_expr(cfg.wayvr_bin)}; [ -x "$B" ] || B=$(command -v wayvr); '
+            'systemd-run --user --unit=wayvr-overlay --collect -E PATH="$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/bin" '
+            '"$B" -l "$D/wayvr.log" --openxr --replace --wait'
+        )
+    if cfg.companion_cmd.strip():
+        lines.append(
+            f'C={_sh_path_expr(cfg.companion_cmd)}; [ -x "$C" ] && ! pgrep -f "$(basename "$C")" >/dev/null 2>&1 && nohup "$C" >/dev/null 2>&1 &'
+        )
+    if cfg.auto_start_osc:
+        lines.append(
+            'if command -v vr-deck >/dev/null 2>&1; then u vr-deck-osc.service; u hr-osc-bridge.service; : >"$D/vr-deck-osc.log"; '
+            'systemd-run --user --unit=vr-deck-osc --collect -p StandardOutput=append:"$D/vr-deck-osc.log" '
+            '-p StandardError=append:"$D/vr-deck-osc.log" vr-deck --osc-only; fi'
+        )
+    if cfg.auto_launch_game:
+        lines.append(f"exec {cfg.steam_launch_cmd.strip() or 'steam steam://launch/438100/VR'}")
+    return "\n".join(lines) + "\n"
+
+
+def write_compact_wivrn_session_sh(cfg: AppConfig, script_path: Path = WIVRN_SESSION_SCRIPT) -> tuple[bool, str]:
+    """Write compact wivrn-session.sh and wire ~/.config/wivrn/config.json to launch it."""
+    script_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_sh = script_path.with_suffix(".tmp")
+    tmp_sh.write_text(render_compact_wivrn_session_sh(cfg), encoding="utf-8")
+    os.chmod(tmp_sh, 0o755)
+    tmp_sh.replace(script_path)
+
+    WIVRN_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    gpu_vendor = detect_gpu_vendor()
+    default_encoder = "vaapi" if gpu_vendor == "amd" else "nvenc"
+    data: dict[str, object] = {"encoder": default_encoder, "debug-gui": False}
+    if WIVRN_CONFIG_FILE.is_file():
+        try:
+            loaded = json.loads(WIVRN_CONFIG_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+            bak = WIVRN_CONFIG_FILE.with_suffix(".json.bak-before-vr-deck")
+            if not bak.exists():
+                bak.write_text(WIVRN_CONFIG_FILE.read_text(encoding="utf-8"), encoding="utf-8")
+        except (OSError, json.JSONDecodeError) as exc:
+            return False, f"Invalid {WIVRN_CONFIG_FILE}: {exc}"
+
+    data["application"] = [str(script_path)]
+    tmp_cfg = WIVRN_CONFIG_FILE.with_suffix(".tmp")
+    tmp_cfg.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    tmp_cfg.replace(WIVRN_CONFIG_FILE)
+    return True, f"Updated compact {script_path} and wired {WIVRN_CONFIG_FILE}"
 
 
 @dataclass
@@ -95,7 +162,7 @@ def _systemd_reset_stop(unit: str) -> None:
 def start_wayvr_overlay(cfg: AppConfig) -> tuple[bool, str]:
     wayvr_bin = resolve_wayvr_bin(cfg)
     if wayvr_bin is None:
-        return False, "WayVR binary not found. Install it from 'Getting Started' or 'Forks & Builds'."
+        return False, "WayVR binary not found. Run setup in Getting Started."
 
     log_file = wayvr_log_path()
     _systemd_reset_stop("wayvr-overlay.service")
@@ -192,18 +259,16 @@ def launch_vrchat(cfg: AppConfig) -> tuple[bool, str]:
 
 
 def run_wivrn_session_hook(cfg: AppConfig, vr_deck_exe: Optional[str] = None) -> int:
-    """Invoked by WiVRn config.json when the headset connects."""
+    """Invoked directly by WiVRn config.json or wivrn-session.sh on headset connect."""
     if cfg.auto_start_wayvr:
         ok, msg = start_wayvr_overlay(cfg)
         print(f"[session-hook] wayvr: {ok} - {msg}", flush=True)
     if cfg.companion_cmd.strip():
         ok, msg = launch_companion(cfg)
         print(f"[session-hook] companion: {ok} - {msg}", flush=True)
-    if cfg.auto_start_osc:
-        # Avoid fighting an already running GUI instance with an active BLE connection.
-        if not is_gui_running():
-            ok, msg = start_external_osc_unit(vr_deck_exe)
-            print(f"[session-hook] osc: {ok} - {msg}", flush=True)
+    if cfg.auto_start_osc and not is_gui_running():
+        ok, msg = start_external_osc_unit(vr_deck_exe)
+        print(f"[session-hook] osc: {ok} - {msg}", flush=True)
     if cfg.auto_launch_game:
         cmd_str = cfg.steam_launch_cmd.strip() or "steam steam://launch/438100/VR"
         parts = shlex.split(cmd_str)

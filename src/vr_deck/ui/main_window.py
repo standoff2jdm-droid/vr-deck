@@ -1,4 +1,4 @@
-"""Main application window and KDE system tray controller for VR Deck."""
+"""Main application window with 4 clean tabs, live RU/EN toggle, and KDE system tray."""
 from __future__ import annotations
 
 import importlib.resources
@@ -10,6 +10,7 @@ from PySide6.QtCore import QTimer, Signal
 from PySide6.QtGui import QAction, QCloseEvent, QIcon
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -23,8 +24,9 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from ..config import AppConfig, load_config, save_config
+from ..i18n import detect_language, tr
 from ..osc_service import BridgeSnapshot, OscBridgeEngine
-from ..preflight import apply_rapl_permission_fix, wire_wivrn_session_hook
+from ..preflight import apply_rapl_permission_fix
 from ..vr_session import (
     gui_pid_path,
     launch_companion,
@@ -34,8 +36,8 @@ from ..vr_session import (
     start_wayvr_overlay,
     stop_external_osc_units,
     stop_wayvr_overlay,
+    write_compact_wivrn_session_sh,
 )
-from .tabs_forks import ForksBuildTab
 from .tabs_getting_started import GettingStartedTab
 from .tabs_logs import LogsTab
 from .tabs_osc import OscTelemetryTab
@@ -55,7 +57,7 @@ def _load_app_icon() -> QIcon:
 
 
 class MainWindow(QMainWindow):
-    """VR Deck top-level window hosting Getting Started, VR Launch, OSC, Forks, and Logs."""
+    """VR Deck top-level window hosting Setup Wizard, VR Launch, OSC/Telemetry, and Logs."""
 
     snapshot_signal = Signal(object)
     log_signal = Signal(str, str)
@@ -64,16 +66,17 @@ class MainWindow(QMainWindow):
         super().__init__()
         self._cfg: AppConfig = load_config()
         self._quitting = False
+        self._last_snap = BridgeSnapshot()
 
         self.setWindowTitle(f"VR Deck v{__version__}")
         self.setWindowIcon(_load_app_icon())
-        self.resize(1040, 760)
-        self.setMinimumSize(860, 620)
+        self.resize(1060, 790)
+        self.setMinimumSize(880, 640)
 
         self._osc = OscBridgeEngine(
             self._cfg,
             on_snapshot=lambda snap: self.snapshot_signal.emit(snap),
-            on_log=lambda msg: self.log_signal.emit("OSC / BLE", msg),
+            on_log=lambda msg: self.log_signal.emit("osc", msg),
         )
         self.snapshot_signal.connect(self._on_snapshot)
         self.log_signal.connect(self._append_log)
@@ -86,24 +89,46 @@ class MainWindow(QMainWindow):
         root_layout.setSpacing(10)
 
         top_bar = QHBoxLayout()
-        brand = QLabel("VR Deck")
-        brand.setStyleSheet("font-size: 18px; font-weight: 800; color: #38bdf8;")
-        sub = QLabel("WiVRn · WayVR · Mi Band 7 OSC · Logs")
-        sub.setObjectName("Muted")
-        top_bar.addWidget(brand)
-        top_bar.addWidget(sub)
+        top_bar.setSpacing(8)
+        self.lbl_brand = QLabel("VR Deck")
+        self.lbl_brand.setStyleSheet("font-size: 18px; font-weight: 800; color: #38bdf8;")
+        self.lbl_sub = QLabel()
+        self.lbl_sub.setObjectName("Muted")
+        top_bar.addWidget(self.lbl_brand)
+        top_bar.addWidget(self.lbl_sub)
         top_bar.addStretch(1)
 
-        self.hdr_wivrn = StatusPill("WiVRn: --", "muted")
-        self.hdr_wayvr = StatusPill("WayVR: --", "muted")
-        self.hdr_osc = StatusPill("OSC: OFF", "muted")
-        self.hdr_hr = StatusPill("HR: --", "muted")
+        self.hdr_wivrn = StatusPill("--", "muted")
+        self.hdr_wayvr = StatusPill("--", "muted")
+        self.hdr_osc = StatusPill("--", "muted")
+        self.hdr_hr = StatusPill("--", "muted")
         for pill in (self.hdr_wivrn, self.hdr_wayvr, self.hdr_osc, self.hdr_hr):
             top_bar.addWidget(pill)
+
+        self.cmb_lang = QComboBox()
+        self.cmb_lang.addItem("RU", "ru")
+        self.cmb_lang.addItem("EN", "en")
+        cur_lang = detect_language(self._cfg.language)
+        self.cmb_lang.setCurrentIndex(0 if cur_lang == "ru" else 1)
+        self.cmb_lang.currentIndexChanged.connect(self._on_language_changed)
+        top_bar.addWidget(self.cmb_lang)
         root_layout.addLayout(top_bar)
 
         self.tabs = QTabWidget()
-        self.tab_started = GettingStartedTab(self._get_cfg, self._save_cfg, self._handle_action)
+        self.tab_osc = OscTelemetryTab(
+            self._get_cfg,
+            self._save_cfg,
+            self.toggle_osc,
+            self._osc.set_ble_debug,
+            lambda m: self._append_log("osc", m),
+        )
+        self.tab_started = GettingStartedTab(
+            self._get_cfg,
+            self._save_cfg,
+            self._handle_action,
+            lambda m: self._append_log("session", m),
+            self.tab_osc.sync_from_config,
+        )
         self.tab_session = VrSessionTab(
             self._get_cfg,
             self._save_cfg,
@@ -113,28 +138,14 @@ class MainWindow(QMainWindow):
             self.launch_vrchat_action,
             self.open_wivrn_dashboard,
             self._wire_hook_action,
-            lambda m: self._append_log("Session & Build", m),
+            lambda m: self._append_log("session", m),
         )
-        self.tab_osc = OscTelemetryTab(
-            self._get_cfg,
-            self._save_cfg,
-            self.toggle_osc,
-            self._osc.set_ble_debug,
-            lambda m: self._append_log("OSC / BLE", m),
-        )
-        self.tab_forks = ForksBuildTab(
-            self._get_cfg,
-            self._save_cfg,
-            self._on_wayvr_built,
-            lambda m: self._append_log("Session & Build", m),
-        )
-        self.tab_logs = LogsTab()
+        self.tab_logs = LogsTab(self._get_cfg)
 
-        self.tabs.addTab(self.tab_started, "Getting Started")
-        self.tabs.addTab(self.tab_session, "VR & Launch")
-        self.tabs.addTab(self.tab_osc, "OSC & Telemetry")
-        self.tabs.addTab(self.tab_forks, "Forks & Builds")
-        self.tabs.addTab(self.tab_logs, "Logs")
+        self.tabs.addTab(self.tab_started, "")
+        self.tabs.addTab(self.tab_session, "")
+        self.tabs.addTab(self.tab_osc, "")
+        self.tabs.addTab(self.tab_logs, "")
 
         if self._cfg.onboarding_completed:
             self.tabs.setCurrentWidget(self.tab_session)
@@ -142,6 +153,7 @@ class MainWindow(QMainWindow):
         root_layout.addWidget(self.tabs, 1)
 
         self._setup_tray()
+        self._retranslate_all()
 
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(1200)
@@ -151,6 +163,34 @@ class MainWindow(QMainWindow):
 
         if start_osc:
             self.start_osc()
+
+    def _lang(self) -> str:
+        return detect_language(self._cfg.language)
+
+    def _on_language_changed(self) -> None:
+        self._cfg.language = str(self.cmb_lang.currentData())
+        save_config(self._cfg)
+        self._retranslate_all()
+
+    def _retranslate_all(self) -> None:
+        lang = self._lang()
+        self.lbl_sub.setText(tr(lang, "app.subtitle"))
+        self.tabs.setTabText(0, tr(lang, "tab.started"))
+        self.tabs.setTabText(1, tr(lang, "tab.session"))
+        self.tabs.setTabText(2, tr(lang, "tab.osc"))
+        self.tabs.setTabText(3, tr(lang, "tab.logs"))
+
+        self.tab_started.retranslate(lang)
+        self.tab_session.retranslate(lang)
+        self.tab_osc.retranslate(lang)
+        self.tab_logs.retranslate(lang)
+
+        self.act_show.setText(tr(lang, "tray.show"))
+        self.act_tray_osc.setText(tr(lang, "tray.stop_osc" if self._last_snap.running else "tray.start_osc"))
+        self.act_chat.setText(tr(lang, "tray.toggle_chat"))
+        self.act_suite.setText(tr(lang, "tray.start_suite"))
+        self.act_quit.setText(tr(lang, "tray.quit"))
+        self._on_snapshot(self._last_snap)
 
     def _get_cfg(self) -> AppConfig:
         return self._cfg
@@ -164,40 +204,43 @@ class MainWindow(QMainWindow):
         self.tab_logs.append_entry(category, msg)
 
     def _on_snapshot(self, snap: BridgeSnapshot) -> None:
+        self._last_snap = snap
+        lang = self._lang()
         self.tab_osc.update_snapshot(snap)
-        self.hdr_osc.set_state("ok" if snap.running else "muted", "OSC: LIVE" if snap.running else "OSC: OFF")
+        self.hdr_osc.set_state("ok" if snap.running else "muted", tr(lang, "pill.osc_live" if snap.running else "pill.osc_off"))
         self.hdr_hr.set_state(
             "info" if snap.hr_connected and snap.bpm > 0 else "muted",
-            f"HR: {snap.bpm} BPM" if snap.hr_connected and snap.bpm > 0 else "HR: --",
+            tr(lang, "pill.hr_fmt", bpm=snap.bpm) if snap.hr_connected and snap.bpm > 0 else tr(lang, "pill.hr_none"),
         )
-        self.act_tray_osc.setText("Stop OSC Bridge" if snap.running else "Start OSC Bridge")
+        self.act_tray_osc.setText(tr(lang, "tray.stop_osc" if snap.running else "tray.start_osc"))
 
     def _tick(self) -> None:
+        lang = self._lang()
         st = probe_vr_status(self._cfg)
         self.tab_session.update_status(st)
-        self.hdr_wivrn.set_state("ok" if st.wivrn_server_active else "muted", "WiVRn: ON" if st.wivrn_server_active else "WiVRn: OFF")
-        self.hdr_wayvr.set_state("ok" if st.wayvr_active else "muted", "WayVR: ON" if st.wayvr_active else "WayVR: OFF")
+        self.hdr_wivrn.set_state("ok" if st.wivrn_server_active else "muted", tr(lang, "pill.wivrn_on" if st.wivrn_server_active else "pill.wivrn_off"))
+        self.hdr_wayvr.set_state("ok" if st.wayvr_active else "muted", tr(lang, "pill.wayvr_on" if st.wayvr_active else "pill.wayvr_off"))
         self.tab_logs.poll_files()
 
     def _setup_tray(self) -> None:
         self.tray = QSystemTrayIcon(_load_app_icon(), self)
         menu = QMenu(self)
 
-        act_show = QAction("Show VR Deck", self)
-        act_show.triggered.connect(self._restore_from_tray)
-        self.act_tray_osc = QAction("Start OSC Bridge", self)
+        self.act_show = QAction(self)
+        self.act_show.triggered.connect(self._restore_from_tray)
+        self.act_tray_osc = QAction(self)
         self.act_tray_osc.triggered.connect(self.toggle_osc)
-        act_chat = QAction("Toggle Chatbox Output", self)
-        act_chat.triggered.connect(self._toggle_chatbox_quick)
-        act_suite = QAction("Start Full VR Suite", self)
-        act_suite.triggered.connect(self.start_vr_suite)
-        act_quit = QAction("Quit VR Deck", self)
-        act_quit.triggered.connect(self.force_quit)
+        self.act_chat = QAction(self)
+        self.act_chat.triggered.connect(self._toggle_chatbox_quick)
+        self.act_suite = QAction(self)
+        self.act_suite.triggered.connect(self.start_vr_suite)
+        self.act_quit = QAction(self)
+        self.act_quit.triggered.connect(self.force_quit)
 
-        for act in (act_show, self.act_tray_osc, act_chat, act_suite):
+        for act in (self.act_show, self.act_tray_osc, self.act_chat, self.act_suite):
             menu.addAction(act)
         menu.addSeparator()
-        menu.addAction(act_quit)
+        menu.addAction(self.act_quit)
 
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self._on_tray_activated)
@@ -218,7 +261,7 @@ class MainWindow(QMainWindow):
     def _toggle_chatbox_quick(self) -> None:
         new_state = not self.tab_osc.chk_chatbox.isChecked()
         self.tab_osc.chk_chatbox.setChecked(new_state)
-        self._append_log("OSC / BLE", f"Chatbox {'enabled' if new_state else 'paused'}")
+        self._append_log("osc", f"Chatbox {'enabled' if new_state else 'paused'}")
 
     def toggle_osc(self) -> None:
         if self._osc.is_running:
@@ -229,75 +272,66 @@ class MainWindow(QMainWindow):
     def start_osc(self) -> None:
         stop_external_osc_units()
         self._osc.start(self._cfg)
-        self._append_log("OSC / BLE", "Started in-process OSC & telemetry engine")
+        self._append_log("osc", "Started OSC & telemetry engine")
 
     def start_or_restart_wayvr(self) -> None:
         ok, msg = start_wayvr_overlay(self._cfg)
-        self._append_log("Session & Build", msg)
+        self._append_log("session", msg)
         if not ok:
-            QMessageBox.warning(self, "WayVR Launch Failed", msg)
+            QMessageBox.warning(self, "WayVR", msg)
 
     def stop_overlays_and_osc(self) -> None:
         _, msg = stop_wayvr_overlay()
-        self._append_log("Session & Build", msg)
+        self._append_log("session", msg)
         stop_external_osc_units()
         if self._osc.is_running:
             self._osc.stop()
 
     def launch_vrchat_action(self) -> None:
         ok, msg = launch_vrchat(self._cfg)
-        self._append_log("Session & Build", msg)
+        self._append_log("session", msg)
         if not ok:
-            QMessageBox.warning(self, "VRChat Launch", msg)
+            QMessageBox.warning(self, "VRChat", msg)
 
     def open_wivrn_dashboard(self) -> None:
         ok, msg = launch_wivrn_dashboard()
-        self._append_log("Session & Build", msg)
+        self._append_log("session", msg)
         if not ok:
-            QMessageBox.warning(self, "WiVRn Dashboard", msg)
+            QMessageBox.warning(self, "WiVRn", msg)
 
     def start_vr_suite(self) -> None:
-        self._append_log("Session & Build", "Starting VR suite...")
+        self._append_log("session", "Starting VR suite...")
         launch_wivrn_dashboard()
         if self._cfg.auto_start_wayvr:
             _, msg = start_wayvr_overlay(self._cfg)
-            self._append_log("Session & Build", msg)
+            self._append_log("session", msg)
         if self._cfg.companion_cmd.strip():
             _, cmsg = launch_companion(self._cfg)
-            self._append_log("Session & Build", cmsg)
+            self._append_log("session", cmsg)
         if self._cfg.auto_start_osc and not self._osc.is_running:
             self.start_osc()
         if self._cfg.auto_launch_game:
             _, vmsg = launch_vrchat(self._cfg)
-            self._append_log("Session & Build", vmsg)
+            self._append_log("session", vmsg)
 
     def _wire_hook_action(self) -> None:
-        ok, msg = wire_wivrn_session_hook()
-        self._append_log("Session & Build", msg)
+        ok, msg = write_compact_wivrn_session_sh(self._cfg)
+        self._append_log("session", msg)
         self.tab_started.refresh_checks()
         if ok:
-            QMessageBox.information(self, "WiVRn Hook Configured", msg)
+            QMessageBox.information(self, "WiVRn", msg)
         else:
-            QMessageBox.warning(self, "WiVRn Hook Error", msg)
+            QMessageBox.warning(self, "WiVRn", msg)
 
     def _handle_action(self, action_id: str) -> None:
         if action_id == "fix_rapl":
             ok, msg = apply_rapl_permission_fix()
-            self._append_log("Session & Build", msg)
+            self._append_log("session", msg)
             self.tab_started.refresh_checks()
             if not ok:
-                QMessageBox.warning(self, "RAPL Permission", msg)
+                QMessageBox.warning(self, "RAPL", msg)
         elif action_id == "wire_wivrn_hook":
             self._wire_hook_action()
-        elif action_id == "build_wayvr":
-            self.tabs.setCurrentWidget(self.tab_forks)
-            self.tab_forks.start_build("wayvr")
-
-    def _on_wayvr_built(self) -> None:
-        self.tab_started.refresh_checks()
-        st = probe_vr_status(self._cfg)
-        if st.wayvr_active:
-            self.start_or_restart_wayvr()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if not self._quitting and self._cfg.minimize_to_tray and QSystemTrayIcon.isSystemTrayAvailable():

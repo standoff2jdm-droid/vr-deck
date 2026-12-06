@@ -27,19 +27,20 @@ LEGACY_MIBAND7_FILE = LEGACY_HR_OSC_DIR / "miband7.json"
 LEGACY_PULSOID_FILE = LEGACY_HR_OSC_DIR / "pulsoid_token"
 WIVRN_CONFIG_FILE = xdg_config_home() / "wivrn" / "config.json"
 WAYVR_CONFIG_DIR = xdg_config_home() / "wayvr"
-WAYVR_DEFAULT_LOCAL_DIR = Path.home() / ".local" / "src" / "wayvr"
-WIVRN_DEFAULT_LOCAL_DIR = Path.home() / ".local" / "src" / "wivrn"
+WIVRN_SESSION_SCRIPT = Path.home() / ".local" / "bin" / "wivrn-session.sh"
 
 
 @dataclass
 class AppConfig:
     """Persistent user preferences for vr-deck."""
 
-    hr_source: str = "miband7"  # miband7 | pulsoid | http | fake
+    language: str = "auto"  # auto | ru | en
+    hr_source: str = "miband7"  # none | ble_hr | miband7 | pulsoid | http | fake
     vrchat_host: str = "127.0.0.1"
     vrchat_port: int = 9000
     http_bind: str = "127.0.0.1"
     http_port: int = 8787
+    ble_hr_mac: str = ""
     miband7_mac: str = ""
     miband7_auth_key: str = ""
     pulsoid_token: str = ""
@@ -49,6 +50,7 @@ class AppConfig:
     enable_params: bool = True
     enable_chatbox: bool = True
     enable_stats: bool = True
+    chatbox_compact: bool = False
     chatbox_show_hr: bool = True
     chatbox_show_hmd: bool = True
     chatbox_show_cpu: bool = True
@@ -62,14 +64,9 @@ class AppConfig:
     companion_cmd: str = ""
 
     wayvr_bin: str = "~/.local/bin/wayvr"
-    wayvr_source_mode: str = "auto"  # auto | local | upstream_patched | custom_fork
-    wayvr_repo_url: str = "https://github.com/wlx-team/wayvr.git"
-    wayvr_branch: str = "main"
-    wayvr_local_dir: str = "~/.local/src/wayvr"
-
-    wivrn_repo_url: str = "https://github.com/WiVRn/WiVRn.git"
-    wivrn_branch: str = "master"
-    wivrn_local_dir: str = "~/.local/src/wivrn"
+    wivrn_build_mode: str = "patched"  # patched | stock
+    wayvr_build_mode: str = "patched"  # patched | stock
+    vrcx_mode: str = "skip"  # skip | build_src | appimage
 
     minimize_to_tray: bool = True
     start_minimized: bool = False
@@ -78,8 +75,7 @@ class AppConfig:
 
 def normalize_hex_key(raw: str) -> str:
     cleaned = raw.strip().lower().removeprefix("0x")
-    cleaned = "".join(ch for ch in cleaned if ch in "0123456789abcdef")
-    return cleaned
+    return "".join(ch for ch in cleaned if ch in "0123456789abcdef")
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -93,7 +89,7 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def load_config(path: Path = CONFIG_FILE) -> AppConfig:
-    """Load config.json, migrating any existing hr-osc Mi Band 7 / Pulsoid settings."""
+    """Load config.json, migrating any existing hr-osc Mi Band 7 / Pulsoid / VRCX-0 paths."""
     raw = _read_json(path)
     cfg = AppConfig()
     for field_name in AppConfig.__dataclass_fields__:
@@ -126,11 +122,13 @@ def load_config(path: Path = CONFIG_FILE) -> AppConfig:
             pass
 
     if not cfg.companion_cmd and not raw:
-        vrcx_candidates = sorted((Path.home() / "Загрузки").glob("VRCX-0*.AppImage"))
+        vrcx_candidates = [Path("/usr/bin/vrcx-0"), Path.home() / ".local" / "bin" / "vrcx-0"]
+        vrcx_candidates += sorted((Path.home() / "Загрузки").glob("VRCX-0*.AppImage"))
         vrcx_candidates += sorted((Path.home() / "Downloads").glob("VRCX-0*.AppImage"))
         for candidate in vrcx_candidates:
             if candidate.is_file() and os.access(candidate, os.X_OK):
                 cfg.companion_cmd = str(candidate)
+                cfg.vrcx_mode = "appimage"
                 break
 
     return cfg

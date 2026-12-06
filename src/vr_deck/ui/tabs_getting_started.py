@@ -1,164 +1,557 @@
-"""Getting Started / System Readiness onboarding tab for VR Deck."""
+"""First-Run Auto-Setup Wizard (WiVRn/WayVR/VRCX-0/Watches) & System Readiness tab."""
 from __future__ import annotations
 
+import asyncio
+import threading
 from typing import Callable
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
+    QFormLayout,
     QFrame,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from ..config import AppConfig
-from ..preflight import CheckResult, run_preflight_checks
+from ..config import AppConfig, normalize_hex_key
+from ..fork_builder import run_auto_setup
+from ..i18n import detect_language, tr
+from ..miband7_ble import scan_ble_hr_devices, test_hr_sensor_once
+from ..preflight import detect_gpu_vendor, run_preflight_checks
 from .widgets import StatusPill
 
 
+class _SetupWorker(QThread):
+    log_line = Signal(str)
+    done = Signal(bool, str)
+
+    def __init__(
+        self,
+        cfg: AppConfig,
+        do_wivrn: bool,
+        do_wayvr: bool,
+        do_vrcx: bool,
+        do_rapl: bool,
+        do_hook: bool,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.cfg = cfg
+        self.do_wivrn = do_wivrn
+        self.do_wayvr = do_wayvr
+        self.do_vrcx = do_vrcx
+        self.do_rapl = do_rapl
+        self.do_hook = do_hook
+        self.stop_ev = threading.Event()
+
+    def run(self) -> None:
+        try:
+            ok, msg = run_auto_setup(
+                self.cfg,
+                do_wivrn=self.do_wivrn,
+                do_wayvr=self.do_wayvr,
+                do_vrcx=self.do_vrcx,
+                do_rapl=self.do_rapl,
+                do_hook=self.do_hook,
+                log_cb=self.log_line.emit,
+                stop_ev=self.stop_ev,
+            )
+            self.done.emit(ok, msg)
+        except Exception as exc:
+            self.done.emit(False, str(exc))
+
+
+class _WizardBleScanThread(QThread):
+    finished_scan = Signal(list, str)
+
+    def run(self) -> None:
+        try:
+            self.finished_scan.emit(asyncio.run(scan_ble_hr_devices(timeout=6.0)), "")
+        except Exception as exc:
+            self.finished_scan.emit([], str(exc))
+
+
+class _WizardTestThread(QThread):
+    finished_test = Signal(bool, str)
+
+    def __init__(self, source: str, mac: str, auth_key: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.source = source
+        self.mac = mac
+        self.auth_key = auth_key
+
+    def run(self) -> None:
+        try:
+            ok, msg = asyncio.run(test_hr_sensor_once(self.source, self.mac, self.auth_key, timeout_sec=14.0))
+            self.finished_test.emit(ok, msg)
+        except Exception as exc:
+            self.finished_test.emit(False, str(exc))
+
+
 class GettingStartedTab(QWidget):
-    """Guides new users through dependencies, RAPL permissions, Mi Band 7 setup, and WayVR fork."""
+    """Guided one-click auto-installer for WiVRn, WayVR, VRCX-0, BLE Watch/HR, and system checks."""
 
     def __init__(
         self,
         get_config: Callable[[], AppConfig],
         on_save_config: Callable[[AppConfig], None],
         on_action: Callable[[str], None],
+        on_log: Callable[[str], None],
+        on_sync_osc_ui: Callable[[], None],
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._get_config = get_config
         self._on_save_config = on_save_config
         self._on_action = on_action
+        self._on_log = on_log
+        self._on_sync_osc_ui = on_sync_osc_ui
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(14, 14, 14, 14)
+        self._worker: _SetupWorker | None = None
+        self._scan_thread: _WizardBleScanThread | None = None
+        self._test_thread: _WizardTestThread | None = None
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(10, 10, 10, 10)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        root = QVBoxLayout(body)
+        root.setContentsMargins(6, 4, 8, 8)
         root.setSpacing(12)
 
+        cfg = self._get_config()
+
+        # Header card
         header = QFrame()
         header.setObjectName("Card")
         h_layout = QHBoxLayout(header)
         h_layout.setContentsMargins(16, 12, 16, 12)
+        h_layout.setSpacing(12)
 
-        title_box = QVBoxLayout()
-        title = QLabel("Getting Started & Environment Checks")
-        title.setStyleSheet("font-size: 16px; font-weight: 700; color: #f8fafc;")
-        self.summary_lbl = QLabel("Scanning system prerequisites...")
-        self.summary_lbl.setObjectName("Muted")
-        title_box.addWidget(title)
-        title_box.addWidget(self.summary_lbl)
+        title_col = QVBoxLayout()
+        title_col.setSpacing(3)
+        self.lbl_title = QLabel()
+        self.lbl_title.setStyleSheet("font-size: 16px; font-weight: 700; color: #f8fafc;")
+        self.lbl_subtitle = QLabel()
+        self.lbl_subtitle.setObjectName("Muted")
+        self.lbl_subtitle.setWordWrap(True)
+        title_col.addWidget(self.lbl_title)
+        title_col.addWidget(self.lbl_subtitle)
+        h_layout.addLayout(title_col, 1)
 
-        h_layout.addLayout(title_box, 1)
-
-        self.chk_complete = QCheckBox("Hide setup reminder on startup")
-        self.chk_complete.setChecked(self._get_config().onboarding_completed)
+        self.chk_complete = QCheckBox()
+        self.chk_complete.setChecked(cfg.onboarding_completed)
         self.chk_complete.toggled.connect(self._toggle_completed)
         h_layout.addWidget(self.chk_complete)
 
-        self.btn_refresh = QPushButton("Re-run Checks")
-        self.btn_refresh.setObjectName("Primary")
+        self.btn_refresh = QPushButton()
         self.btn_refresh.clicked.connect(self.refresh_checks)
         h_layout.addWidget(self.btn_refresh)
         root.addWidget(header)
 
-        guide = QFrame()
-        guide.setObjectName("Card")
-        g_layout = QVBoxLayout(guide)
-        g_layout.setContentsMargins(16, 12, 16, 12)
-        g_title = QLabel("Quick Setup for New Users")
-        g_title.setStyleSheet("font-weight: 700; color: #38bdf8;")
-        g_text = QLabel(
-            "1. Ensure WiVRn (`wivrn-server`, `wivrn-dashboard`) and Steam (`xrizer` or `OpenComposite`) are installed.\n"
-            "2. Click 'Grant RAPL Read Access' below if Intel CPU wattage says root-only.\n"
-            "3. Install our patched WayVR (KDE RU/US keyboard sync + overlay pose freeze) from 'Forks & Builds'.\n"
-            "4. In 'OSC & Telemetry', scan for your Mi Band 7 (disable phone Bluetooth temporarily so the band advertises) "
-            "and paste your 32-char Huami Auth Key (or switch HR source to Pulsoid / HTTP / Simulated).\n"
-            "5. Click 'Set vr-deck as WiVRn Hook' so connecting your headset launches WayVR + OSC automatically."
-        )
-        g_text.setWordWrap(True)
-        g_text.setStyleSheet("color: #cbd5e1; line-height: 1.4;")
-        g_layout.addWidget(g_title)
-        g_layout.addWidget(g_text)
-        root.addWidget(guide)
+        # Group 1: Components & Auto-Installer
+        self.stack_box = QGroupBox()
+        s_form = QFormLayout(self.stack_box)
+        s_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        s_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        s_form.setSpacing(10)
 
-        self._scroll = QScrollArea()
-        self._scroll.setWidgetResizable(True)
-        self._container = QWidget()
-        self._list_layout = QVBoxLayout(self._container)
-        self._list_layout.setContentsMargins(0, 0, 4, 0)
-        self._list_layout.setSpacing(8)
-        self._list_layout.addStretch(1)
-        self._scroll.setWidget(self._container)
-        root.addWidget(self._scroll, 1)
+        wivrn_row = QHBoxLayout()
+        self.chk_do_wivrn = QCheckBox()
+        self.chk_do_wivrn.setChecked(True)
+        self.cmb_wivrn_mode = QComboBox()
+        self.cmb_wivrn_mode.addItem("", "patched")
+        self.cmb_wivrn_mode.addItem("", "stock")
+        if cfg.wivrn_build_mode == "stock":
+            self.cmb_wivrn_mode.setCurrentIndex(1)
+        wivrn_row.addWidget(self.chk_do_wivrn)
+        wivrn_row.addWidget(self.cmb_wivrn_mode, 1)
 
+        wayvr_row = QHBoxLayout()
+        self.chk_do_wayvr = QCheckBox()
+        self.chk_do_wayvr.setChecked(True)
+        self.cmb_wayvr_mode = QComboBox()
+        self.cmb_wayvr_mode.addItem("", "patched")
+        self.cmb_wayvr_mode.addItem("", "stock")
+        if cfg.wayvr_build_mode == "stock":
+            self.cmb_wayvr_mode.setCurrentIndex(1)
+        wayvr_row.addWidget(self.chk_do_wayvr)
+        wayvr_row.addWidget(self.cmb_wayvr_mode, 1)
+
+        vrcx_row = QHBoxLayout()
+        self.cmb_vrcx_mode = QComboBox()
+        self.cmb_vrcx_mode.addItem("", "skip")
+        self.cmb_vrcx_mode.addItem("", "build_src")
+        self.cmb_vrcx_mode.addItem("", "appimage")
+        v_idx = self.cmb_vrcx_mode.findData(cfg.vrcx_mode)
+        if v_idx >= 0:
+            self.cmb_vrcx_mode.setCurrentIndex(v_idx)
+        vrcx_row.addWidget(self.cmb_vrcx_mode, 1)
+
+        self.chk_rapl = QCheckBox()
+        self.chk_rapl.setChecked(True)
+        self.chk_hook = QCheckBox()
+        self.chk_hook.setChecked(True)
+
+        self.lbl_wivrn = QLabel()
+        self.lbl_wayvr = QLabel()
+        self.lbl_vrcx = QLabel()
+        s_form.addRow(self.lbl_wivrn, wivrn_row)
+        s_form.addRow(self.lbl_wayvr, wayvr_row)
+        s_form.addRow(self.lbl_vrcx, vrcx_row)
+        s_form.addRow("", self.chk_rapl)
+        s_form.addRow("", self.chk_hook)
+        root.addWidget(self.stack_box)
+
+        # Group 2: Guided Watch / HR First-Time Setup
+        self.hr_box = QGroupBox()
+        hr_v = QVBoxLayout(self.hr_box)
+        hr_v.setSpacing(10)
+
+        self.cmb_hr_type = QComboBox()
+        self.cmb_hr_type.addItem("", "none")
+        self.cmb_hr_type.addItem("", "ble_hr")
+        self.cmb_hr_type.addItem("", "miband7")
+        self.cmb_hr_type.addItem("", "pulsoid")
+        h_idx = self.cmb_hr_type.findData(cfg.hr_source if cfg.hr_source in ("none", "ble_hr", "miband7", "pulsoid") else "miband7")
+        if h_idx >= 0:
+            self.cmb_hr_type.setCurrentIndex(h_idx)
+        self.cmb_hr_type.currentIndexChanged.connect(self._update_hr_visibility)
+        hr_v.addWidget(self.cmb_hr_type)
+
+        self.lbl_hr_guide = QLabel()
+        self.lbl_hr_guide.setWordWrap(True)
+        self.lbl_hr_guide.setStyleSheet("color: #7dd3fc;")
+        hr_v.addWidget(self.lbl_hr_guide)
+
+        self.hr_form_wrap = QWidget()
+        hr_form = QFormLayout(self.hr_form_wrap)
+        hr_form.setContentsMargins(0, 0, 0, 0)
+        hr_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        hr_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        hr_form.setSpacing(8)
+
+        scan_row = QHBoxLayout()
+        self.cmb_ble_found = QComboBox()
+        self.cmb_ble_found.currentIndexChanged.connect(self._on_pick_ble)
+        self.btn_scan_ble = QPushButton()
+        self.btn_scan_ble.clicked.connect(self._start_scan)
+        scan_row.addWidget(self.cmb_ble_found, 1)
+        scan_row.addWidget(self.btn_scan_ble)
+
+        mac_test_row = QHBoxLayout()
+        self.ed_mac = QLineEdit(cfg.miband7_mac or cfg.ble_hr_mac)
+        self.btn_test_hr = QPushButton()
+        self.btn_test_hr.clicked.connect(self._start_hr_test)
+        mac_test_row.addWidget(self.ed_mac, 1)
+        mac_test_row.addWidget(self.btn_test_hr)
+
+        self.ed_auth = QLineEdit(cfg.miband7_auth_key)
+        self.ed_auth.setEchoMode(QLineEdit.EchoMode.Password)
+
+        self.ed_pulsoid = QLineEdit(cfg.pulsoid_token)
+        self.ed_pulsoid.setEchoMode(QLineEdit.EchoMode.Password)
+
+        self.lbl_scan_row = QLabel("BLE:")
+        self.lbl_mac_row = QLabel("MAC:")
+        self.lbl_auth_row = QLabel("Auth Key:")
+        self.lbl_tok_row = QLabel("Token:")
+
+        hr_form.addRow(self.lbl_scan_row, scan_row)
+        hr_form.addRow(self.lbl_mac_row, mac_test_row)
+        hr_form.addRow(self.lbl_auth_row, self.ed_auth)
+        hr_form.addRow(self.lbl_tok_row, self.ed_pulsoid)
+
+        self.lbl_hr_test_status = QLabel("")
+        self.lbl_hr_test_status.setWordWrap(True)
+        hr_v.addWidget(self.hr_form_wrap)
+        hr_v.addWidget(self.lbl_hr_test_status)
+        root.addWidget(self.hr_box)
+
+        # Install Action Row + Compact Console
+        act_row = QHBoxLayout()
+        self.btn_install_all = QPushButton()
+        self.btn_install_all.setObjectName("Success")
+        self.btn_install_all.clicked.connect(self._run_install)
+        self.btn_cancel = QPushButton()
+        self.btn_cancel.setObjectName("Danger")
+        self.btn_cancel.setVisible(False)
+        self.btn_cancel.clicked.connect(self._cancel_install)
+        act_row.addWidget(self.btn_install_all)
+        act_row.addWidget(self.btn_cancel)
+        act_row.addStretch(1)
+        root.addLayout(act_row)
+
+        self.install_console = QPlainTextEdit()
+        self.install_console.setObjectName("LogView")
+        self.install_console.setReadOnly(True)
+        self.install_console.setMaximumHeight(160)
+        self.install_console.setVisible(False)
+        root.addWidget(self.install_console)
+
+        # Environment Readiness Checklist
+        self.checks_hdr = QLabel()
+        self.checks_hdr.setStyleSheet("font-weight: 700; color: #cbd5e1; margin-top: 4px;")
+        root.addWidget(self.checks_hdr)
+
+        self._checks_box = QVBoxLayout()
+        self._checks_box.setSpacing(8)
+        root.addLayout(self._checks_box)
+        root.addStretch(1)
+
+        scroll.setWidget(body)
+        outer.addWidget(scroll)
+
+        self.retranslate(detect_language(cfg.language))
+        self._update_hr_visibility()
         self.refresh_checks()
+
+    def _lang(self) -> str:
+        return detect_language(self._get_config().language)
+
+    def retranslate(self, lang: str) -> None:
+        self.lbl_title.setText(tr(lang, "gs.title"))
+        self.lbl_subtitle.setText(tr(lang, "gs.subtitle"))
+        self.chk_complete.setText(tr(lang, "gs.hide_startup"))
+        self.btn_refresh.setText(tr(lang, "gs.recheck"))
+        self.stack_box.setTitle(tr(lang, "gs.stack_group"))
+        self.lbl_wivrn.setText(tr(lang, "gs.wivrn_lbl"))
+        self.cmb_wivrn_mode.setItemText(0, tr(lang, "gs.wivrn_patched"))
+        self.cmb_wivrn_mode.setItemText(1, tr(lang, "gs.wivrn_stock"))
+        self.lbl_wayvr.setText(tr(lang, "gs.wayvr_lbl"))
+        self.cmb_wayvr_mode.setItemText(0, tr(lang, "gs.wayvr_patched"))
+        self.cmb_wayvr_mode.setItemText(1, tr(lang, "gs.wayvr_stock"))
+        self.lbl_vrcx.setText(tr(lang, "gs.vrcx_lbl"))
+        self.cmb_vrcx_mode.setItemText(0, tr(lang, "gs.vrcx_skip"))
+        self.cmb_vrcx_mode.setItemText(1, tr(lang, "gs.vrcx_src"))
+        self.cmb_vrcx_mode.setItemText(2, tr(lang, "gs.vrcx_appimage"))
+        self.chk_rapl.setText(tr(lang, "gs.sys_rapl"))
+        self.chk_hook.setText(tr(lang, "gs.sys_hook"))
+
+        self.hr_box.setTitle(tr(lang, "gs.hr_group"))
+        self.cmb_hr_type.setItemText(0, tr(lang, "gs.hr_none"))
+        self.cmb_hr_type.setItemText(1, tr(lang, "gs.hr_ble"))
+        self.cmb_hr_type.setItemText(2, tr(lang, "gs.hr_miband7"))
+        self.cmb_hr_type.setItemText(3, tr(lang, "gs.hr_pulsoid"))
+        self.btn_scan_ble.setText(tr(lang, "gs.scan_btn"))
+        self.btn_test_hr.setText(tr(lang, "gs.test_btn"))
+        self.ed_mac.setPlaceholderText(tr(lang, "gs.mac_ph"))
+        self.ed_auth.setPlaceholderText(tr(lang, "gs.auth_ph"))
+        self.ed_pulsoid.setPlaceholderText(tr(lang, "gs.pulsoid_ph"))
+        self.btn_install_all.setText(tr(lang, "gs.install_all"))
+        self.btn_cancel.setText(tr(lang, "gs.cancel_install"))
+        self._update_hr_visibility()
+        self.refresh_checks()
+
+    def _update_hr_visibility(self) -> None:
+        lang = self._lang()
+        src = str(self.cmb_hr_type.currentData())
+        is_ble = src in ("ble_hr", "miband7")
+        is_mb = src == "miband7"
+        is_pulsoid = src == "pulsoid"
+
+        self.hr_form_wrap.setVisible(src != "none")
+        self.lbl_hr_guide.setVisible(src in ("ble_hr", "miband7"))
+        if is_mb:
+            self.lbl_hr_guide.setText(tr(lang, "gs.miband_guide"))
+        elif src == "ble_hr":
+            self.lbl_hr_guide.setText(tr(lang, "gs.ble_hint"))
+
+        for w in (self.lbl_scan_row, self.cmb_ble_found, self.btn_scan_ble, self.lbl_mac_row, self.ed_mac, self.btn_test_hr):
+            w.setVisible(is_ble)
+        for w in (self.lbl_auth_row, self.ed_auth):
+            w.setVisible(is_mb)
+        for w in (self.lbl_tok_row, self.ed_pulsoid):
+            w.setVisible(is_pulsoid)
 
     def _toggle_completed(self, checked: bool) -> None:
         cfg = self._get_config()
         cfg.onboarding_completed = checked
         self._on_save_config(cfg)
 
-    def refresh_checks(self) -> list[CheckResult]:
-        while self._list_layout.count() > 1:
-            item = self._list_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
+    def _save_wizard_choices(self) -> AppConfig:
+        cfg = self._get_config()
+        cfg.wivrn_build_mode = str(self.cmb_wivrn_mode.currentData())
+        cfg.wayvr_build_mode = str(self.cmb_wayvr_mode.currentData())
+        cfg.vrcx_mode = str(self.cmb_vrcx_mode.currentData())
+
+        src = str(self.cmb_hr_type.currentData())
+        cfg.hr_source = src
+        mac = self.ed_mac.text().strip().upper()
+        if src == "ble_hr":
+            cfg.ble_hr_mac = mac
+        elif src == "miband7":
+            cfg.miband7_mac = mac
+            cfg.miband7_auth_key = normalize_hex_key(self.ed_auth.text()) if self.ed_auth.text().strip() else ""
+        elif src == "pulsoid":
+            tok = self.ed_pulsoid.text().strip()
+            cfg.pulsoid_token = tok
+            if not tok:
+                cfg.hr_source = "http"
+
+        self._on_save_config(cfg)
+        self._on_sync_osc_ui()
+        return cfg
+
+    def _start_scan(self) -> None:
+        if self._scan_thread is not None and self._scan_thread.isRunning():
+            return
+        self.btn_scan_ble.setEnabled(False)
+        self.btn_scan_ble.setText(tr(self._lang(), "gs.scanning"))
+        self._scan_thread = _WizardBleScanThread(self)
+        self._scan_thread.finished_scan.connect(self._on_scan_done)
+        self._scan_thread.start()
+
+    def _on_scan_done(self, devices: list, err: str) -> None:
+        self.btn_scan_ble.setEnabled(True)
+        self.btn_scan_ble.setText(tr(self._lang(), "gs.scan_btn"))
+        if err:
+            self.lbl_hr_test_status.setText(err)
+            return
+        self.cmb_ble_found.blockSignals(True)
+        self.cmb_ble_found.clear()
+        for kind, rssi, addr, name, _uuids in devices:
+            tag = "[Mi Band]" if kind == "miband7" else ("[HR 0x180D]" if kind == "ble_hr" else "[BLE]")
+            self.cmb_ble_found.addItem(f"{tag} {name} ({addr}) {rssi}dBm", addr)
+        self.cmb_ble_found.blockSignals(False)
+        if devices:
+            self.ed_mac.setText(devices[0][2])
+
+    def _on_pick_ble(self, idx: int) -> None:
+        addr = self.cmb_ble_found.itemData(idx)
+        if addr:
+            self.ed_mac.setText(str(addr))
+
+    def _start_hr_test(self) -> None:
+        if self._test_thread is not None and self._test_thread.isRunning():
+            return
+        cfg = self._save_wizard_choices()
+        src = cfg.hr_source
+        mac = cfg.miband7_mac if src == "miband7" else cfg.ble_hr_mac
+        if src == "miband7" and len(cfg.miband7_auth_key) != 32:
+            self.lbl_hr_test_status.setStyleSheet("color: #fb7185;")
+            self.lbl_hr_test_status.setText("Need 32-char hex Auth Key first")
+            return
+        self.btn_test_hr.setEnabled(False)
+        self.btn_test_hr.setText(tr(self._lang(), "gs.testing"))
+        self.lbl_hr_test_status.setStyleSheet("color: #94a3b8;")
+        self.lbl_hr_test_status.setText("Connecting (up to 14s)...")
+        self._test_thread = _WizardTestThread(src, mac, cfg.miband7_auth_key, self)
+        self._test_thread.finished_test.connect(self._on_hr_test_done)
+        self._test_thread.start()
+
+    def _on_hr_test_done(self, ok: bool, msg: str) -> None:
+        self.btn_test_hr.setEnabled(True)
+        self.btn_test_hr.setText(tr(self._lang(), "gs.test_btn"))
+        self.lbl_hr_test_status.setStyleSheet("color: #34d399;" if ok else "color: #fb7185;")
+        self.lbl_hr_test_status.setText(msg)
+
+    def _run_install(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        cfg = self._save_wizard_choices()
+        self.install_console.setVisible(True)
+        self.install_console.clear()
+        self.btn_install_all.setEnabled(False)
+        self.btn_cancel.setVisible(True)
+        self._worker = _SetupWorker(
+            cfg,
+            do_wivrn=self.chk_do_wivrn.isChecked(),
+            do_wayvr=self.chk_do_wayvr.isChecked(),
+            do_vrcx=(cfg.vrcx_mode != "skip"),
+            do_rapl=self.chk_rapl.isChecked(),
+            do_hook=self.chk_hook.isChecked(),
+            parent=self,
+        )
+        self._worker.log_line.connect(self._append_setup_log)
+        self._worker.done.connect(self._on_install_done)
+        self._worker.start()
+
+    def _cancel_install(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.stop_ev.set()
+
+    def _append_setup_log(self, line: str) -> None:
+        self.install_console.appendPlainText(line)
+        self._on_log(line)
+
+    def _on_install_done(self, ok: bool, msg: str) -> None:
+        lang = self._lang()
+        self.btn_install_all.setEnabled(True)
+        self.btn_cancel.setVisible(False)
+        if ok:
+            cfg = self._get_config()
+            cfg.onboarding_completed = True
+            self.chk_complete.setChecked(True)
+            self._on_save_config(cfg)
+            self._append_setup_log(tr(lang, "gs.install_done_ok"))
+        else:
+            self._append_setup_log(tr(lang, "gs.install_done_err", msg=msg))
+        self.refresh_checks()
+
+    def refresh_checks(self) -> None:
+        lang = self._lang()
+        while self._checks_box.count() > 0:
+            item = self._checks_box.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
 
         results = run_preflight_checks(self._get_config())
         ok_count = sum(1 for r in results if r.status == "ok")
-        err_count = sum(1 for r in results if r.status == "error")
-        self.summary_lbl.setText(
-            f"{ok_count} / {len(results)} checks optimal"
-            + (f" · {err_count} required action(s)" if err_count else " · System ready")
+        gpu = detect_gpu_vendor().upper()
+        self.checks_hdr.setText(
+            f"{tr(lang, 'gs.checks_title')} — {tr(lang, 'gs.checks_summary', ok=ok_count, total=len(results), gpu=gpu)}"
         )
 
+        badge_keys = {"ok": "gs.status_ok", "warn": "gs.status_warn", "error": "gs.status_error"}
         for res in results:
             card = QFrame()
             card.setObjectName("Card")
             row = QHBoxLayout(card)
-            row.setContentsMargins(14, 10, 14, 10)
+            row.setContentsMargins(12, 8, 12, 8)
             row.setSpacing(12)
 
-            badge_label = {"ok": "READY", "warn": "OPTIONAL / ACTION", "error": "MISSING"}.get(
-                res.status, res.status.upper()
-            )
-            pill = StatusPill(badge_label, res.status)
-            pill.setFixedWidth(135)
+            pill = StatusPill(tr(lang, badge_keys.get(res.status, "gs.status_warn")), res.status)
+            pill.setFixedWidth(96)
             row.addWidget(pill, 0, Qt.AlignmentFlag.AlignTop)
 
-            text_col = QVBoxLayout()
-            text_col.setSpacing(3)
+            col = QVBoxLayout()
+            col.setSpacing(2)
             head = QLabel(f"{res.title}  —  {res.summary}")
-            head.setStyleSheet("font-weight: 700; color: #f1f5f9;")
             head.setWordWrap(True)
+            head.setStyleSheet("font-weight: 700; color: #f1f5f9;")
             detail = QLabel(res.detail)
             detail.setObjectName("Muted")
             detail.setWordWrap(True)
-            text_col.addWidget(head)
-            text_col.addWidget(detail)
+            col.addWidget(head)
+            col.addWidget(detail)
             if res.command_hint:
-                cmd_lbl = QLabel(res.command_hint)
-                cmd_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-                cmd_lbl.setWordWrap(True)
-                cmd_lbl.setStyleSheet(
+                cmd = QLabel(res.command_hint)
+                cmd.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                cmd.setWordWrap(True)
+                cmd.setStyleSheet(
                     "background: #0b0e14; color: #7dd3fc; border: 1px solid #262c36; "
-                    "border-radius: 5px; padding: 5px 8px; font-family: monospace; font-size: 11px;"
+                    "border-radius: 5px; padding: 4px 8px; font-family: monospace; font-size: 11px;"
                 )
-                text_col.addWidget(cmd_lbl)
-            row.addLayout(text_col, 1)
+                col.addWidget(cmd)
+            row.addLayout(col, 1)
 
             if res.action_id and res.action_label:
                 btn = QPushButton(res.action_label)
-                btn.setObjectName("Primary" if res.status != "ok" else "")
-                action_id = res.action_id
-                btn.clicked.connect(lambda _=False, a=action_id: self._on_action(a))
+                btn.setObjectName("Primary")
+                act = res.action_id
+                btn.clicked.connect(lambda _=False, a=act: self._on_action(a))
                 row.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
-            self._list_layout.insertWidget(self._list_layout.count() - 1, card)
-
-        return results
+            self._checks_box.addWidget(card)

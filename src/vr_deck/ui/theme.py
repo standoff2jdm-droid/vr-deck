@@ -1,4 +1,4 @@
-"""Dark modern Qt stylesheet for VR Deck."""
+"""Dark modern Qt stylesheet with uniform input/box alignment for VR Deck."""
 from __future__ import annotations
 
 DARK_STYLESHEET = """
@@ -46,16 +46,19 @@ QFrame#Card, QGroupBox {
 }
 
 QGroupBox {
-    margin-top: 12px;
-    padding: 14px 12px 12px 12px;
-    font-weight: 600;
+    margin-top: 14px;
+    padding: 18px 14px 12px 14px;
+    font-weight: 700;
     color: #cbd5e1;
 }
 
 QGroupBox::title {
     subcontrol-origin: margin;
-    left: 12px;
+    subcontrol-position: top left;
+    left: 14px;
+    top: 2px;
     padding: 0 6px;
+    background-color: #0d1117;
     color: #94a3b8;
 }
 
@@ -82,7 +85,8 @@ QPushButton {
     color: #e6edf3;
     border: 1px solid #30363d;
     border-radius: 7px;
-    padding: 7px 14px;
+    padding: 6px 14px;
+    min-height: 20px;
     font-weight: 600;
 }
 
@@ -136,11 +140,17 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
     color: #e6edf3;
     border: 1px solid #30363d;
     border-radius: 6px;
-    padding: 6px 9px;
+    padding: 6px 10px;
+    min-height: 20px;
 }
 
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
     border-color: #38bdf8;
+}
+
+QComboBox::drop-down {
+    border: none;
+    width: 24px;
 }
 
 QPlainTextEdit#LogView, QPlainTextEdit#PreviewBox {
@@ -150,7 +160,7 @@ QPlainTextEdit#LogView, QPlainTextEdit#PreviewBox {
     border-radius: 8px;
     font-family: "JetBrains Mono", "Fira Code", monospace;
     font-size: 12px;
-    padding: 8px;
+    padding: 8px 10px;
 }
 
 QPlainTextEdit#PreviewBox {
@@ -163,7 +173,7 @@ QScrollArea {
     background: transparent;
 }
 
-QCheckBox {
+QCheckBox, QRadioButton {
     spacing: 8px;
 }
 
