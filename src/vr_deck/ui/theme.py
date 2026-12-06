@@ -1,0 +1,182 @@
+"""Dark modern Qt stylesheet for VR Deck."""
+from __future__ import annotations
+
+DARK_STYLESHEET = """
+QMainWindow, QWidget#CentralRoot {
+    background-color: #0d1117;
+    color: #e6edf3;
+    font-family: "Noto Sans", "Inter", "Segoe UI", sans-serif;
+    font-size: 13px;
+}
+
+QTabWidget::pane {
+    border: 1px solid #262c36;
+    border-radius: 10px;
+    background-color: #0d1117;
+    margin-top: 4px;
+}
+
+QTabBar::tab {
+    background-color: #161b22;
+    color: #8b949e;
+    border: 1px solid #262c36;
+    border-bottom: none;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+    padding: 8px 16px;
+    margin-right: 4px;
+    font-weight: 600;
+}
+
+QTabBar::tab:selected {
+    background-color: #1f2633;
+    color: #38bdf8;
+    border-color: #38bdf8;
+}
+
+QTabBar::tab:hover:!selected {
+    color: #e6edf3;
+    background-color: #1b212b;
+}
+
+QFrame#Card, QGroupBox {
+    background-color: #161b22;
+    border: 1px solid #262c36;
+    border-radius: 10px;
+}
+
+QGroupBox {
+    margin-top: 12px;
+    padding: 14px 12px 12px 12px;
+    font-weight: 600;
+    color: #cbd5e1;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 12px;
+    padding: 0 6px;
+    color: #94a3b8;
+}
+
+QLabel#Muted {
+    color: #8b949e;
+}
+
+QLabel#CardTitle {
+    color: #94a3b8;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+}
+
+QLabel#CardValue {
+    color: #f8fafc;
+    font-size: 24px;
+    font-weight: 700;
+}
+
+QPushButton {
+    background-color: #21262d;
+    color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 7px;
+    padding: 7px 14px;
+    font-weight: 600;
+}
+
+QPushButton:hover {
+    background-color: #2c333d;
+    border-color: #485362;
+}
+
+QPushButton:pressed {
+    background-color: #1a2027;
+}
+
+QPushButton:disabled {
+    color: #6e7681;
+    background-color: #161b22;
+    border-color: #21262d;
+}
+
+QPushButton#Primary {
+    background-color: #0284c7;
+    color: #ffffff;
+    border: 1px solid #38bdf8;
+}
+
+QPushButton#Primary:hover {
+    background-color: #0ea5e9;
+}
+
+QPushButton#Success {
+    background-color: #059669;
+    color: #ffffff;
+    border: 1px solid #34d399;
+}
+
+QPushButton#Success:hover {
+    background-color: #10b981;
+}
+
+QPushButton#Danger {
+    background-color: #9f1239;
+    color: #ffffff;
+    border: 1px solid #fb7185;
+}
+
+QPushButton#Danger:hover {
+    background-color: #be123c;
+}
+
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
+    background-color: #0b0e14;
+    color: #e6edf3;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    padding: 6px 9px;
+}
+
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
+    border-color: #38bdf8;
+}
+
+QPlainTextEdit#LogView, QPlainTextEdit#PreviewBox {
+    background-color: #090c10;
+    color: #d1d5db;
+    border: 1px solid #262c36;
+    border-radius: 8px;
+    font-family: "JetBrains Mono", "Fira Code", monospace;
+    font-size: 12px;
+    padding: 8px;
+}
+
+QPlainTextEdit#PreviewBox {
+    color: #7dd3fc;
+    font-size: 13px;
+}
+
+QScrollArea {
+    border: none;
+    background: transparent;
+}
+
+QCheckBox {
+    spacing: 8px;
+}
+
+QCheckBox::indicator {
+    width: 17px;
+    height: 17px;
+    border-radius: 4px;
+    border: 1px solid #475569;
+    background: #0b0e14;
+}
+
+QCheckBox::indicator:checked {
+    background: #0284c7;
+    border-color: #38bdf8;
+}
+"""

@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vr-deck"
+version = "0.1.0"
+description = "Linux VR Control Deck for WiVRn, patched WayVR, Mi Band 7 BLE heart rate, PC/HMD OSC telemetry, and live logs."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = [
+    "PySide6>=6.7",
+    "bleak>=0.22",
+    "cryptography>=42.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+vr-deck = "vr_deck.cli:main"
+vr-deck-osc = "vr_deck.cli:main_osc"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+vr_deck = ["assets/*", "assets/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

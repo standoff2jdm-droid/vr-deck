@@ -1,0 +1,394 @@
+From c3d0f4bdb4389e5664fd2e9dc9c293824d5c446b Mon Sep 17 00:00:00 2001
+From: xzen <xzen@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 03:01:39 +0700
+Subject: [PATCH 2/2] feat(keyboard): sync VR keyboard layouts with KDE
+ org.kde.keyboard
+
+---
+ wayvr/src/overlays/keyboard/mod.rs | 155 ++++++++++++++---------------
+ wayvr/src/state.rs                 |   5 +
+ wayvr/src/subsystem/dbus/mod.rs    |  73 +++++++++++++-
+ wayvr/src/subsystem/hid/mod.rs     |  13 ++-
+ 4 files changed, 158 insertions(+), 88 deletions(-)
+
+diff --git a/wayvr/src/overlays/keyboard/mod.rs b/wayvr/src/overlays/keyboard/mod.rs
+index ae67de26..2da90949 100644
+--- a/wayvr/src/overlays/keyboard/mod.rs
++++ b/wayvr/src/overlays/keyboard/mod.rs
+@@ -72,6 +72,44 @@ fn default_keyboard_state(app: &AppState, keymap_switch_layouts: Vec<Arc<str>>)
+     }
+ }
+ 
++fn find_layout_index(layouts: &[Arc<str>], model: &str, active: &XkbKeymap) -> Option<usize> {
++    let active_name = active.get_name()?;
++    layouts.iter().position(|entry| {
++        XkbKeymap::from_name(entry, model)
++            .ok()
++            .is_some_and(|candidate| candidate.get_name() == Some(active_name))
++    })
++}
++
++fn query_system_keymap(app: &AppState, model: &str, re_fcitx: &Regex) -> anyhow::Result<XkbKeymap> {
++    if let Ok(fcitx_layout) = app.dbus.fcitx_keymap() {
++        if let Some(captures) = re_fcitx.captures(&fcitx_layout) {
++            return XkbKeymap::from_model_layout_variant(
++                model,
++                captures.get(1).map_or("", |g| g.as_str()),
++                captures.get(2).map_or("", |g| g.as_str()),
++            )
++            .context("layout/variant is invalid");
++        } else if SYSTEM_LAYOUT_ALIASES.contains(&fcitx_layout.as_str()) {
++            log::debug!("{fcitx_layout} is an IME, switching to system layout.");
++        } else {
++            log::warn!("Unknown layout or IME '{fcitx_layout}', using system layout");
++        }
++    }
++
++    if let Ok((layout, variant)) = app.dbus.kde_keymap()
++        && let Some(keymap) = XkbKeymap::from_model_layout_variant(model, &layout, &variant)
++    {
++        return Ok(keymap);
++    }
++
++    if app.feats.desktop_backend.is_wayland() {
++        get_keymap_wl()
++    } else {
++        get_keymap_x11()
++    }
++}
++
+ pub fn create_keyboard(app: &mut AppState) -> anyhow::Result<OverlayWindowConfig> {
+     let layout = match layout::Layout::load(app.session.config.keyboard_model) {
+         Ok(layout) => layout,
+@@ -94,14 +132,17 @@ pub fn create_keyboard(app: &mut AppState) -> anyhow::Result<OverlayWindowConfig
+     let width = layout.row_size * 0.05 * app.session.config.keyboard_scale;
+ 
+     let keymap_switch_layouts = keymap_layouts(&app.session.config, &layout);
++    let re_fcitx = Regex::new(r"^keyboard-([^-]+)(?:-([^-]+))?$").unwrap();
+ 
+-    let mut maybe_keymap = app
+-        .session
+-        .config
+-        .keyboard_layouts
+-        .first()
+-        .and_then(|name| XkbKeymap::from_name(name, &layout.model).ok())
+-        .or_else(|| KeyboardBackend::get_initial_keymap(app, &layout.model).ok())
++    let mut maybe_keymap = query_system_keymap(app, &layout.model, &re_fcitx)
++        .ok()
++        .or_else(|| {
++            app.session
++                .config
++                .keyboard_layouts
++                .first()
++                .and_then(|name| XkbKeymap::from_name(name, &layout.model).ok())
++        })
+         .or_else(|| {
+             keymap_switch_layouts
+                 .first()
+@@ -113,20 +154,28 @@ pub fn create_keyboard(app: &mut AppState) -> anyhow::Result<OverlayWindowConfig
+             .keymap_changed(app.wvr_server.as_mut(), keymap);
+     }
+ 
++    let mut default_state = default_keyboard_state(app, keymap_switch_layouts);
++    if let Some(keymap) = maybe_keymap.as_ref()
++        && let Some(idx) = find_layout_index(
++            &default_state.keymap_switch_layouts,
++            &layout.model,
++            keymap,
++        )
++    {
++        default_state.keymap_switch_index = idx;
++    }
++
+     if !auto_labels {
+         maybe_keymap = None;
+     }
+ 
+-    let default_state = default_keyboard_state(app, keymap_switch_layouts);
+-
+     let mut backend = KeyboardBackend {
+         layout_panels: SlotMap::default(),
+         layout_ids: HashMap::default(),
+         active_layout: KeyboardPanelKey::default(),
+         default_state,
+         wlx_layout: layout,
+-        wayland: app.feats.desktop_backend.is_wayland(),
+-        re_fcitx: Regex::new(r"^keyboard-([^-]+)(?:-([^-]+))?$").unwrap(),
++        re_fcitx,
+     };
+ 
+     backend.active_layout = backend.add_new_keymap(maybe_keymap.as_ref(), app)?;
+@@ -172,7 +221,6 @@ struct KeyboardBackend {
+     active_layout: KeyboardPanelKey,
+     default_state: KeyboardState,
+     wlx_layout: layout::Layout,
+-    wayland: bool,
+     re_fcitx: Regex,
+ }
+ 
+@@ -213,6 +261,13 @@ impl KeyboardBackend {
+             let new_key = self.add_new_keymap(Some(keymap), app)?;
+             self.internal_switch_keymap(new_key);
+         }
++        let model = self.wlx_layout.model.clone();
++        let panel = self.panel();
++        if let Some(idx) =
++            find_layout_index(&panel.state.keymap_switch_layouts, &model, keymap)
++        {
++            panel.state.keymap_switch_index = idx;
++        }
+         app.tasks
+             .enqueue(TaskType::Overlay(OverlayTask::GlobalChange(
+                 GlobalChange::Keyboard,
+@@ -236,40 +291,6 @@ impl KeyboardBackend {
+             .state = state_from;
+     }
+ 
+-    fn get_effective_keymap(&mut self, app: &AppState) -> anyhow::Result<XkbKeymap> {
+-        fn get_system_keymap(wayland: bool) -> anyhow::Result<XkbKeymap> {
+-            if wayland {
+-                get_keymap_wl()
+-            } else {
+-                get_keymap_x11()
+-            }
+-        }
+-
+-        let Ok(fcitx_layout) = app
+-            .dbus
+-            .fcitx_keymap()
+-            .context("Could not keymap via fcitx5, falling back to wayland")
+-            .inspect_err(|e| log::info!("{e:?}"))
+-        else {
+-            return get_system_keymap(self.wayland);
+-        };
+-
+-        if let Some(captures) = self.re_fcitx.captures(&fcitx_layout) {
+-            XkbKeymap::from_model_layout_variant(
+-                &self.wlx_layout.model,
+-                captures.get(1).map_or("", |g| g.as_str()),
+-                captures.get(2).map_or("", |g| g.as_str()),
+-            )
+-            .context("layout/variant is invalid")
+-        } else if SYSTEM_LAYOUT_ALIASES.contains(&fcitx_layout.as_str()) {
+-            log::debug!("{fcitx_layout} is an IME, switching to system layout.");
+-            get_system_keymap(self.wayland)
+-        } else {
+-            log::warn!("Unknown layout or IME '{fcitx_layout}', using system layout");
+-            get_system_keymap(self.wayland)
+-        }
+-    }
+-
+     fn switch_keymap_by_name(
+         &mut self,
+         keymap_name: &str,
+@@ -278,46 +299,16 @@ impl KeyboardBackend {
+         let keymap = XkbKeymap::from_name(keymap_name, &self.wlx_layout.model)?;
+         app.hid_provider
+             .keymap_changed(app.wvr_server.as_mut(), &keymap);
+-        self.switch_keymap(&keymap, app)
+-    }
+-
+-    fn get_initial_keymap(app: &AppState, model: &str) -> anyhow::Result<XkbKeymap> {
+-        fn get_system_keymap(wayland: bool) -> anyhow::Result<XkbKeymap> {
+-            if wayland {
+-                get_keymap_wl()
+-            } else {
+-                get_keymap_x11()
+-            }
+-        }
+-
+-        let Ok(fcitx_layout) = app
+-            .dbus
+-            .fcitx_keymap()
+-            .context("Could not keymap via fcitx5, falling back to wayland")
+-            .inspect_err(|e| log::info!("{e:?}"))
+-        else {
+-            return get_system_keymap(app.feats.desktop_backend.is_wayland());
+-        };
+-
+-        let re = Regex::new(r"^keyboard-([^-]+)(?:-([^-]+))?$").unwrap();
+-        if let Some(captures) = re.captures(&fcitx_layout) {
+-            XkbKeymap::from_model_layout_variant(
+-                model,
+-                captures.get(1).map_or("", |g| g.as_str()),
+-                captures.get(2).map_or("", |g| g.as_str()),
+-            )
+-            .context("layout/variant is invalid")
+-        } else if SYSTEM_LAYOUT_ALIASES.contains(&fcitx_layout.as_str()) {
+-            log::debug!("{fcitx_layout} is an IME, switching to system layout.");
+-            get_system_keymap(app.feats.desktop_backend.is_wayland())
+-        } else {
+-            log::warn!("Unknown layout or IME '{fcitx_layout}', using system layout");
+-            get_system_keymap(app.feats.desktop_backend.is_wayland())
++        if let Ok((layout, variant)) = XkbKeymap::parse_name(keymap_name)
++            && let Err(e) = app.dbus.kde_set_keymap(&layout, &variant)
++        {
++            log::debug!("Could not sync KDE keyboard layout to '{keymap_name}': {e:?}");
+         }
++        self.switch_keymap(&keymap, app)
+     }
+ 
+     fn auto_switch_keymap(&mut self, app: &mut AppState) -> anyhow::Result<bool> {
+-        let keymap = self.get_effective_keymap(app)?;
++        let keymap = query_system_keymap(app, &self.wlx_layout.model, &self.re_fcitx)?;
+         app.hid_provider
+             .keymap_changed(app.wvr_server.as_mut(), &keymap);
+         self.switch_keymap(&keymap, app)
+diff --git a/wayvr/src/state.rs b/wayvr/src/state.rs
+index 3d0eceaa..39c4eba8 100644
+--- a/wayvr/src/state.rs
++++ b/wayvr/src/state.rs
+@@ -269,6 +269,11 @@ impl AppState {
+     pub fn late_init(&mut self) {
+         self.notifications.run_dbus(&mut self.dbus);
+         self.notifications.run_udp();
++        if let Err(e) = self.dbus.watch_kde_keymap(|| {
++            crate::KEYMAP_CHANGE.store(true, std::sync::atomic::Ordering::Relaxed);
++        }) {
++            log::debug!("KDE keyboard layout watcher inactive: {e:?}");
++        }
+ 
+         #[cfg(feature = "openxr")]
+         if self.feats.xr_backend.is_open_xr() {
+diff --git a/wayvr/src/subsystem/dbus/mod.rs b/wayvr/src/subsystem/dbus/mod.rs
+index e6353515..2859e169 100644
+--- a/wayvr/src/subsystem/dbus/mod.rs
++++ b/wayvr/src/subsystem/dbus/mod.rs
+@@ -6,14 +6,18 @@ use dbus::{
+     arg::{PropMap, Variant},
+     blocking::Connection,
+     channel::MatchingReceiver,
+-    message::MatchRule,
++    message::{MatchRule, SignalArgs},
+ };
+ 
+ use crate::subsystem::dbus::{
+-    fcitx5::OrgFcitxFcitxController1, notifications::OrgFreedesktopNotifications,
++    fcitx5::OrgFcitxFcitxController1,
++    kde_keyboard_layouts::{OrgKdeKeyboardLayouts, OrgKdeKeyboardLayoutsLayoutChanged},
++    notifications::OrgFreedesktopNotifications,
+ };
+ 
+ mod fcitx5;
++#[allow(dead_code, clippy::all, clippy::pedantic)]
++mod kde_keyboard_layouts;
+ mod notifications;
+ pub mod session;
+ 
+@@ -23,6 +27,7 @@ pub type DbusMatchCallback = Box<dyn FnMut((), &Connection, &Message) -> bool +
+ #[derive(Default)]
+ pub struct DbusConnector {
+     connection: Option<Connection>,
++    keymap_connection: Option<Connection>,
+     session_address: Option<Arc<str>>,
+ }
+ 
+@@ -49,6 +54,9 @@ impl DbusConnector {
+         if let Some(c) = self.connection.as_ref() {
+             let _ = c.process(Duration::ZERO);
+         }
++        if let Some(c) = self.keymap_connection.as_ref() {
++            let _ = c.process(Duration::ZERO);
++        }
+     }
+ 
+     pub fn become_monitor(
+@@ -110,6 +118,67 @@ impl DbusConnector {
+             .context("Could not get D-Bus response")
+     }
+ 
++    pub fn kde_keymap(&self) -> anyhow::Result<(String, String)> {
++        let connection = self.session_connection()?;
++        let proxy = connection.with_proxy(
++            "org.kde.keyboard",
++            "/Layouts",
++            Duration::from_millis(200),
++        );
++
++        let layouts = proxy
++            .get_layouts_list()
++            .context("Could not get KDE keyboard layouts list")?;
++        let index = proxy
++            .get_layout()
++            .context("Could not get KDE active keyboard layout")? as usize;
++        let (layout, variant, _) = layouts
++            .into_iter()
++            .nth(index)
++            .context("KDE active keyboard layout index out of bounds")?;
++        Ok((layout, variant))
++    }
++
++    pub fn kde_set_keymap(&self, layout: &str, variant: &str) -> anyhow::Result<()> {
++        let connection = self.session_connection()?;
++        let proxy = connection.with_proxy(
++            "org.kde.keyboard",
++            "/Layouts",
++            Duration::from_millis(200),
++        );
++
++        let layouts = proxy
++            .get_layouts_list()
++            .context("Could not get KDE keyboard layouts list")?;
++        let index = layouts
++            .iter()
++            .position(|(l, v, _)| l == layout && (variant.is_empty() || v == variant))
++            .context("Requested layout is not configured in KDE")?;
++        proxy
++            .set_layout(index as u32)
++            .context("Could not set KDE keyboard layout")?;
++        Ok(())
++    }
++
++    pub fn watch_kde_keymap<F>(&mut self, on_change: F) -> anyhow::Result<()>
++    where
++        F: Fn() + Send + Sync + 'static,
++    {
++        self.kde_keymap()?;
++        let connection = self.session_connection()?;
++        let rule =
++            OrgKdeKeyboardLayoutsLayoutChanged::match_rule(None, None).with_path("/Layouts");
++        let _ = connection.add_match(
++            rule,
++            move |_: OrgKdeKeyboardLayoutsLayoutChanged, _, _| {
++                on_change();
++                true
++            },
++        )?;
++        self.keymap_connection = Some(connection);
++        Ok(())
++    }
++
+     pub fn notify_send(
+         &self,
+         summary: &str,
+diff --git a/wayvr/src/subsystem/hid/mod.rs b/wayvr/src/subsystem/hid/mod.rs
+index 9dafb610..cb7720be 100644
+--- a/wayvr/src/subsystem/hid/mod.rs
++++ b/wayvr/src/subsystem/hid/mod.rs
+@@ -358,14 +358,19 @@ impl Default for XkbKeymap {
+ }
+ 
+ impl XkbKeymap {
+-    pub fn from_name(name: &str, model: &str) -> anyhow::Result<Self> {
++    pub fn parse_name(name: &str) -> anyhow::Result<(String, String)> {
+         let Some(captures) = KEYMAP_NAME_REGEX.with(|rx| rx.captures(name)) else {
+             anyhow::bail!("invalid layout name for keymap switch: {name}");
+         };
+-        let layout = captures.get(1).map_or("", |g| g.as_str());
+-        let variant = captures.get(2).map_or("", |g| g.as_str());
++        let layout = captures.get(1).map_or("", |g| g.as_str()).to_string();
++        let variant = captures.get(2).map_or("", |g| g.as_str()).to_string();
++        Ok((layout, variant))
++    }
++
++    pub fn from_name(name: &str, model: &str) -> anyhow::Result<Self> {
++        let (layout, variant) = Self::parse_name(name)?;
+ 
+-        Self::from_model_layout_variant(model, layout, variant)
++        Self::from_model_layout_variant(model, &layout, &variant)
+             .context("Invalid keymap layout or variant")
+     }
+ 
+-- 
+2.56.1
+

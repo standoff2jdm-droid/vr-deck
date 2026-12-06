@@ -1,0 +1,351 @@
+"""VRChat OSC UDP encoder, multi-source HR bridge engine, and live telemetry snapshot service."""
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import socket
+import struct
+import threading
+import time
+import urllib.request
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Callable, Optional
+from urllib.parse import parse_qs, urlparse
+
+from .config import AppConfig
+from .miband7_ble import MiBand7BLEMonitor, parse_auth_key
+from .telemetry import SystemTelemetry, TelemetryCollector, format_vrchat_chatbox
+
+
+def _pad(b: bytes) -> bytes:
+    return b + b"\0" * ((-len(b)) % 4)
+
+
+def encode_osc_message(address: str, *args: object) -> bytes:
+    """Encode an OSC 1.0 UDP datagram message (bool/int/float/str)."""
+    tags, data = ",", b""
+    for a in args:
+        if isinstance(a, bool):
+            tags += "T" if a else "F"
+        elif isinstance(a, int):
+            tags += "i"
+            data += struct.pack(">i", a)
+        elif isinstance(a, float):
+            tags += "f"
+            data += struct.pack(">f", a)
+        else:
+            tags += "s"
+            data += _pad(str(a).encode("utf-8") + b"\0")
+    return _pad(address.encode("utf-8") + b"\0") + _pad(tags.encode("utf-8") + b"\0") + data
+
+
+class _ReuseHTTPServer(HTTPServer):
+    allow_reuse_address = True
+
+
+@dataclass
+class BridgeSnapshot:
+    running: bool = False
+    source: str = "miband7"
+    bpm: int = 0
+    hr_connected: bool = False
+    telemetry: Optional[SystemTelemetry] = None
+    chatbox_preview: str = ""
+    packets_sent: int = 0
+    rapl_denied: bool = False
+
+
+class OscBridgeEngine:
+    """Thread-safe VRChat OSC + HR + Hardware Telemetry engine controllable from GUI or CLI."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        on_snapshot: Optional[Callable[[BridgeSnapshot], None]] = None,
+        on_log: Optional[Callable[[str], None]] = None,
+    ) -> None:
+        self._lock = threading.RLock()
+        self._config = config
+        self._on_snapshot = on_snapshot
+        self._on_log = on_log
+
+        self._stop_ev = threading.Event()
+        self._main_thread: Optional[threading.Thread] = None
+        self._http_srv: Optional[_ReuseHTTPServer] = None
+        self._hr_state = {"bpm": 0, "ts": 0.0}
+        self._packets_sent = 0
+        self._running = False
+        self._ble_debug = False
+
+    def _log(self, msg: str) -> None:
+        if self._on_log is not None:
+            self._on_log(msg)
+        else:
+            print(msg, flush=True)
+
+    @property
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._running
+
+    def update_config(self, config: AppConfig) -> None:
+        """Hot-update display, chatbox toggles, interval, and OSC parameters."""
+        with self._lock:
+            self._config = config
+
+    def set_ble_debug(self, debug: bool) -> None:
+        with self._lock:
+            self._ble_debug = debug
+
+    def start(self, config: Optional[AppConfig] = None) -> None:
+        with self._lock:
+            if self._running:
+                if config is not None:
+                    self._config = config
+                return
+            if config is not None:
+                self._config = config
+            self._stop_ev.clear()
+            self._hr_state = {"bpm": 0, "ts": 0.0}
+            self._running = True
+            self._main_thread = threading.Thread(
+                target=self._run_loop,
+                name="vr-deck-osc",
+                daemon=True,
+            )
+            self._main_thread.start()
+
+    def stop(self) -> None:
+        with self._lock:
+            if not self._running:
+                return
+            self._stop_ev.set()
+            srv = self._http_srv
+            self._http_srv = None
+        if srv is not None:
+            try:
+                srv.shutdown()
+                srv.server_close()
+            except Exception:
+                pass
+        if self._main_thread is not None:
+            self._main_thread.join(timeout=4.0)
+        with self._lock:
+            self._running = False
+            self._emit_snapshot(BridgeSnapshot(running=False, source=self._config.hr_source))
+        self._log("[osc] stopped")
+
+    def _emit_snapshot(self, snap: BridgeSnapshot) -> None:
+        if self._on_snapshot is not None:
+            self._on_snapshot(snap)
+
+    def _start_http_source(self, bind: str, port: int) -> None:
+        engine = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _send_json(self, code: int, payload: dict[str, object]) -> None:
+                raw = json.dumps(payload).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _take(self, body: bytes = b"") -> None:
+                parsed = urlparse(self.path)
+                if parsed.path == "/health":
+                    self._send_json(200, {"ok": True, "bpm": engine._hr_state["bpm"]})
+                    return
+                q = parse_qs(parsed.query)
+                raw_bpm: object = None
+                if "bpm" in q:
+                    raw_bpm = q["bpm"][0]
+                elif body:
+                    try:
+                        raw_bpm = json.loads(body).get("bpm")
+                    except Exception:
+                        raw_bpm = body.decode(errors="ignore").strip()
+                try:
+                    val = int(float(str(raw_bpm)))
+                    if val < 0 or val > 255:
+                        raise ValueError("bpm out of range")
+                    engine._hr_state.update(bpm=val, ts=time.time())
+                    self._send_json(200, {"ok": True, "bpm": val})
+                except Exception:
+                    self._send_json(400, {"ok": False})
+
+            def do_GET(self) -> None:
+                self._take()
+
+            def do_POST(self) -> None:
+                n = int(self.headers.get("Content-Length") or 0)
+                self._take(self.rfile.read(n))
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        try:
+            srv = _ReuseHTTPServer((bind, port), Handler)
+            with self._lock:
+                self._http_srv = srv
+            threading.Thread(target=srv.serve_forever, daemon=True, name="vr-deck-http-hr").start()
+            self._log(f"[http] listening on {bind}:{port} -> /hr?bpm=72")
+        except OSError as exc:
+            self._log(f"[http] failed to bind {bind}:{port}: {exc}")
+
+    def _start_pulsoid_source(self, token: str) -> None:
+        if not token:
+            self._log("[pulsoid] missing token; configure Pulsoid token first")
+            return
+
+        def run() -> None:
+            req = urllib.request.Request(
+                "https://dev.pulsoid.net/api/v1/data/heart_rate/latest",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            self._log("[pulsoid] polling started")
+            while not self._stop_ev.is_set():
+                try:
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        data = json.load(resp)
+                    self._hr_state.update(bpm=int(data["data"]["heart_rate"]), ts=time.time())
+                except Exception as exc:
+                    self._log(f"[pulsoid] {exc}")
+                self._stop_ev.wait(2.0)
+
+        threading.Thread(target=run, daemon=True, name="vr-deck-pulsoid").start()
+
+    def _start_miband7_source(self, mac: str, auth_key_hex: str) -> None:
+        try:
+            key_bytes = parse_auth_key(auth_key_hex)
+        except Exception as exc:
+            self._log(f"[miband7] auth key error: {exc}")
+            return
+
+        resolved_mac = mac.strip().upper() or None
+        monitor = MiBand7BLEMonitor(
+            resolved_mac,
+            key_bytes,
+            lambda bpm: self._hr_state.update(bpm=bpm, ts=time.time()),
+            debug=self._ble_debug,
+            log_fn=self._log,
+            stop_event=self._stop_ev,
+        )
+        threading.Thread(
+            target=lambda: asyncio.run(monitor.run_forever()),
+            daemon=True,
+            name="vr-deck-miband7",
+        ).start()
+        self._log(f"[miband7] direct BLE mode (mac={resolved_mac or 'auto'})")
+
+    def _run_loop(self) -> None:
+        with self._lock:
+            cfg = self._config
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        collector = TelemetryCollector() if cfg.enable_stats else None
+        if collector is not None:
+            self._stop_ev.wait(0.25)
+
+        source = cfg.hr_source
+        if source == "http":
+            self._start_http_source(cfg.http_bind, cfg.http_port)
+        elif source == "pulsoid":
+            self._start_pulsoid_source(cfg.pulsoid_token)
+        elif source == "miband7":
+            if cfg.miband7_auth_key:
+                self._start_miband7_source(cfg.miband7_mac, cfg.miband7_auth_key)
+            else:
+                self._log("[miband7] missing Auth Key; running hardware/HMD telemetry only")
+        elif source == "fake":
+            self._log("[fake] simulating heart rate waveform")
+
+        t0 = time.monotonic()
+        rapl_warned = False
+
+        try:
+            while not self._stop_ev.is_set():
+                with self._lock:
+                    cfg = self._config
+
+                if cfg.enable_stats and collector is None:
+                    collector = TelemetryCollector()
+                    self._stop_ev.wait(0.25)
+                elif not cfg.enable_stats and collector is not None:
+                    collector.close()
+                    collector = None
+
+                if cfg.hr_source == "fake":
+                    sim = int(80 + 20 * math.sin((time.monotonic() - t0) / 5.0))
+                    self._hr_state.update(bpm=sim, ts=time.time())
+
+                ok = (time.time() - self._hr_state["ts"]) < max(3.0, cfg.hr_timeout_sec) and self._hr_state["bpm"] > 0
+                bpm = self._hr_state["bpm"] if ok else 0
+                stats = collector.sample() if collector is not None else None
+
+                if collector is not None and collector.rapl_denied and not rapl_warned:
+                    rapl_warned = True
+                    self._log(
+                        "[stats] intel-rapl unreadable (/sys/class/powercap/intel-rapl:0/energy_uj); CPU watts omitted"
+                    )
+
+                target = (cfg.vrchat_host, int(cfg.vrchat_port))
+                if cfg.enable_params:
+                    param_msgs = [
+                        ("/avatar/parameters/HR", bpm),
+                        ("/avatar/parameters/onesHR", bpm % 10),
+                        ("/avatar/parameters/tensHR", (bpm // 10) % 10),
+                        ("/avatar/parameters/hundredsHR", bpm // 100),
+                        ("/avatar/parameters/HRPercent", min(bpm, 255) / 255.0),
+                        ("/avatar/parameters/isHRConnected", ok),
+                        ("/avatar/parameters/isHRActive", ok),
+                    ]
+                    if stats is not None:
+                        if stats.hmd_battery_pct is not None:
+                            param_msgs.append(("/avatar/parameters/HMDBattery", stats.hmd_battery_pct / 100.0))
+                            param_msgs.append(("/avatar/parameters/HMDCharging", stats.hmd_charging))
+                        if stats.cpu_pct is not None:
+                            param_msgs.append(("/avatar/parameters/CPULoad", stats.cpu_pct / 100.0))
+                        if stats.gpu_pct is not None:
+                            param_msgs.append(("/avatar/parameters/GPULoad", stats.gpu_pct / 100.0))
+                    for addr, val in param_msgs:
+                        sock.sendto(encode_osc_message(addr, val), target)
+                    self._packets_sent += len(param_msgs)
+
+                msg = format_vrchat_chatbox(
+                    bpm if ok else None,
+                    stats,
+                    show_hr=cfg.chatbox_show_hr,
+                    show_hmd=cfg.chatbox_show_hmd,
+                    show_cpu=cfg.chatbox_show_cpu,
+                    show_gpu=cfg.chatbox_show_gpu,
+                    custom_note=cfg.chatbox_custom_note,
+                )
+                if cfg.enable_chatbox and msg:
+                    sock.sendto(encode_osc_message("/chatbox/input", msg, True, False), target)
+                    self._packets_sent += 1
+
+                self._emit_snapshot(
+                    BridgeSnapshot(
+                        running=True,
+                        source=cfg.hr_source,
+                        bpm=bpm,
+                        hr_connected=ok,
+                        telemetry=stats,
+                        chatbox_preview=msg,
+                        packets_sent=self._packets_sent,
+                        rapl_denied=bool(collector and collector.rapl_denied),
+                    )
+                )
+                self._stop_ev.wait(max(1.5, float(cfg.osc_interval_sec)))
+        finally:
+            if collector is not None:
+                collector.close()
+            try:
+                sock.close()
+            except Exception:
+                pass
+            with self._lock:
+                self._running = False

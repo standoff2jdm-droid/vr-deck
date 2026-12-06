@@ -1,0 +1,166 @@
+From 1aaa19e41ecd241952d7c28fb3128006cb39aa5b Mon Sep 17 00:00:00 2001
+From: xzen <xzen@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 03:01:39 +0700
+Subject: [PATCH 1/2] fix(openxr): refresh watch_id and freeze game input/poses
+ on foreground overlays
+
+---
+ wayvr/src/backend/openxr/blocker.rs | 18 +++++++----
+ wayvr/src/backend/openxr/mod.rs     | 49 +++++++++++++++--------------
+ wayvr/src/windowing/manager.rs      | 19 +++++++++++
+ 3 files changed, 57 insertions(+), 29 deletions(-)
+
+diff --git a/wayvr/src/backend/openxr/blocker.rs b/wayvr/src/backend/openxr/blocker.rs
+index 301307c5..d669c077 100644
+--- a/wayvr/src/backend/openxr/blocker.rs
++++ b/wayvr/src/backend/openxr/blocker.rs
+@@ -25,23 +25,29 @@ impl InputBlocker {
+         self.block_inputs(monado, false, false);
+     }
+ 
+-    pub fn update(&mut self, app: &mut AppState) {
++    pub fn update(&mut self, app: &mut AppState, freeze_overlay_open: bool) {
+         let Some(monado) = &mut app.monado_state else {
+             return; // monado not available
+         };
+ 
+-        let should_block_inputs = app
++        let hover_blocks_input = app
+             .input_state
+             .pointers
+             .iter()
+-            .any(|p| p.interaction.should_block_input)
+-            && app.session.config.block_game_input;
++            .any(|p| p.interaction.should_block_input);
+ 
+-        let should_block_poses = app
++        let hover_blocks_poses = app
+             .input_state
+             .pointers
+             .iter()
+-            .any(|p| p.interaction.should_block_poses)
++            .any(|p| p.interaction.should_block_poses);
++
++        let should_block_inputs =
++            (freeze_overlay_open || hover_blocks_input) && app.session.config.block_game_input;
++
++        let should_block_poses = ((freeze_overlay_open
++            && app.session.config.block_game_input)
++            || hover_blocks_poses)
+             && app.session.config.block_poses_on_kbd_interaction;
+ 
+         if should_block_inputs != self.inputs_blocked_last_frame
+diff --git a/wayvr/src/backend/openxr/mod.rs b/wayvr/src/backend/openxr/mod.rs
+index 1f43c7df..15667467 100644
+--- a/wayvr/src/backend/openxr/mod.rs
++++ b/wayvr/src/backend/openxr/mod.rs
+@@ -180,7 +180,7 @@ pub fn openxr_run(args: &Args, params: RunParams) -> Result<(), BackendError> {
+ 
+     // overlays are dropped first on shutdown
+     let mut overlays = OverlayWindowManager::<OpenXrOverlayData>::new(&mut app, args.headless)?;
+-    let watch_id = overlays.lookup(WATCH_NAME).unwrap(); // want panic
++    let _ = overlays.lookup(WATCH_NAME).unwrap(); // sanity check at startup
+ 
+     if !args.show {
+         Toast::new(
+@@ -320,7 +320,7 @@ pub fn openxr_run(args: &Args, params: RunParams) -> Result<(), BackendError> {
+         app.input_state.post_update(&app.session);
+ 
+         if let Some(ref mut blocker) = blocker {
+-            blocker.update(&mut app);
++            blocker.update(&mut app, overlays.has_foreground_overlay());
+         }
+ 
+         if app.input_state.just_pressed(|s| s.show_hide) {
+@@ -394,20 +394,23 @@ pub fn openxr_run(args: &Args, params: RunParams) -> Result<(), BackendError> {
+ 
+         app.hid_provider.inner.commit();
+ 
+-        let watch = overlays.mut_by_id(watch_id).unwrap(); // want panic
+-        if watch.config.active_state.is_none() {
+-            watch.config.activate(&mut app, true);
+-        }
+-        let watch_state = watch.config.active_state.as_mut().unwrap();
+-        let watch_transform = watch_state.transform;
+-        if watch_state.alpha < 0.05 || !app.session.config.enable_watch {
+-            //FIXME: Temporary workaround for Monado bug
+-            watch_state.transform = Affine3A::from_scale(Vec3 {
+-                x: 0.001,
+-                y: 0.001,
+-                z: 0.001,
+-            });
+-            watch_state.alpha = 0.02; // visible but not really. Monado freaks out if no layers are submitted.
++        let mut watch_transform = Affine3A::IDENTITY;
++        if let Some(watch) = overlays.mut_by_id(overlays.watch_id()) {
++            if watch.config.active_state.is_none() {
++                watch.config.activate(&mut app, true);
++            }
++            if let Some(watch_state) = watch.config.active_state.as_mut() {
++                watch_transform = watch_state.transform;
++                if watch_state.alpha < 0.05 || !app.session.config.enable_watch {
++                    //FIXME: Temporary workaround for Monado bug
++                    watch_state.transform = Affine3A::from_scale(Vec3 {
++                        x: 0.001,
++                        y: 0.001,
++                        z: 0.001,
++                    });
++                    watch_state.alpha = 0.02; // visible but not really. Monado freaks out if no layers are submitted.
++                }
++            }
+         }
+ 
+         if let Err(e) =
+@@ -572,13 +575,13 @@ pub fn openxr_run(args: &Args, params: RunParams) -> Result<(), BackendError> {
+         delete_queue.retain(|(_, frame)| *frame > cur_frame);
+ 
+         //FIXME: Temporary workaround for Monado bug
+-        let watch = overlays.mut_by_id(watch_id).unwrap(); // want panic
+-
+-        if let Some(state) = watch.config.active_state.as_mut() {
+-            state.transform = watch_transform;
+-        }
+-        if !app.session.config.enable_watch {
+-            watch.config.deactivate();
++        if let Some(watch) = overlays.mut_by_id(overlays.watch_id()) {
++            if let Some(state) = watch.config.active_state.as_mut() {
++                state.transform = watch_transform;
++            }
++            if !app.session.config.enable_watch {
++                watch.config.deactivate();
++            }
+         }
+     } // main_loop
+ 
+diff --git a/wayvr/src/windowing/manager.rs b/wayvr/src/windowing/manager.rs
+index 223c1b6b..8a709477 100644
+--- a/wayvr/src/windowing/manager.rs
++++ b/wayvr/src/windowing/manager.rs
+@@ -88,6 +88,25 @@ impl<T> OverlayWindowManager<T>
+ where
+     T: Default,
+ {
++    pub const fn watch_id(&self) -> OverlayID {
++        self.watch_id
++    }
++
++    pub fn has_foreground_overlay(&self) -> bool {
++        self.overlays.values().any(|o| {
++            o.config.active_state.as_ref().is_some_and(|s| s.block_input)
++                && matches!(
++                    o.config.category,
++                    OverlayCategory::Screen
++                        | OverlayCategory::Dashboard
++                        | OverlayCategory::Keyboard
++                        | OverlayCategory::Panel
++                        | OverlayCategory::WayVR
++                )
++                && o.config.name.as_ref() != WATCH_NAME
++        })
++    }
++
+     pub fn new(app: &mut AppState, headless: bool) -> anyhow::Result<Self> {
+         let mut me = Self {
+             wrappers: EditWrapperManager::default(),
+-- 
+2.56.1
+

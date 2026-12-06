@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=VR Deck
+GenericName=VR & OSC Control Deck
+Comment=Control WiVRn, patched WayVR, Mi Band 7 BLE heart rate, VRChat OSC, and live VR logs
+Exec=__VR_DECK_BIN__
+Icon=vr-deck
+Terminal=false
+Categories=Game;Utility;System;
+Keywords=VR;WiVRn;WayVR;VRChat;OSC;MiBand7;
+StartupNotify=true
