@@ -7,7 +7,7 @@ from collections import deque
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -81,9 +81,18 @@ class LogsTab(QWidget):
         super().__init__(parent)
         self._get_config = get_config
         self._entries: deque[tuple[str, str]] = deque(maxlen=5000)
+        self._pending_lines: list[str] = []
         self._wayvr_tailer = IncrementalFileTailer(wayvr_log_path())
         self._ext_osc_tailer = IncrementalFileTailer(osc_log_path())
         self._legacy_osc_tailer = IncrementalFileTailer(state_dir() / "hr-osc-bridge.log")
+        self._flush_timer = QTimer(self)
+        self._flush_timer.setSingleShot(True)
+        self._flush_timer.setInterval(150)
+        self._flush_timer.timeout.connect(self._flush_pending)
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(180)
+        self._filter_timer.timeout.connect(self._rebuild_view)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 14, 14, 14)
@@ -100,7 +109,7 @@ class LogsTab(QWidget):
         self.cmb_cat.currentIndexChanged.connect(self._rebuild_view)
 
         self.ed_search = QLineEdit()
-        self.ed_search.textChanged.connect(self._rebuild_view)
+        self.ed_search.textChanged.connect(lambda _t: self._filter_timer.start())
 
         self.chk_autoscroll = QCheckBox()
         self.chk_autoscroll.setChecked(True)
@@ -145,6 +154,8 @@ class LogsTab(QWidget):
         self.btn_clear.setText(tr(lang, "logs.clear"))
 
     def shutdown(self) -> None:
+        self._flush_timer.stop()
+        self._filter_timer.stop()
         self._journal_thread.stop()
         self._journal_thread.wait(1500)
 
@@ -168,12 +179,24 @@ class LogsTab(QWidget):
         formatted = f"[{ts}] [{category.upper()}] {message}"
         self._entries.append((category, formatted))
         if self._matches(category, formatted):
-            self.view.appendPlainText(formatted)
-            if self.chk_autoscroll.isChecked():
-                sb = self.view.verticalScrollBar()
-                sb.setValue(sb.maximum())
+            self._pending_lines.append(formatted)
+            if len(self._pending_lines) >= 100:
+                self._flush_pending()
+            elif not self._flush_timer.isActive():
+                self._flush_timer.start()
+
+    def _flush_pending(self) -> None:
+        if not self._pending_lines:
+            return
+        chunk = "\n".join(self._pending_lines)
+        self._pending_lines.clear()
+        self.view.appendPlainText(chunk)
+        if self.chk_autoscroll.isChecked():
+            sb = self.view.verticalScrollBar()
+            sb.setValue(sb.maximum())
 
     def _rebuild_view(self) -> None:
+        self._pending_lines.clear()
         lines = [line for cat, line in self._entries if self._matches(cat, line)]
         self.view.setPlainText("\n".join(lines))
         if self.chk_autoscroll.isChecked():
@@ -182,6 +205,7 @@ class LogsTab(QWidget):
 
     def _clear(self) -> None:
         self._entries.clear()
+        self._pending_lines.clear()
         self.view.clear()
 
     def _copy_visible(self) -> None:

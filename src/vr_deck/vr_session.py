@@ -1,10 +1,12 @@
 """VR runtime/process controller, compact wivrn-session.sh generator, and log tailers."""
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import shlex
 import shutil
+import socket
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,6 +14,8 @@ from typing import Optional
 
 from .config import AppConfig, WIVRN_CONFIG_FILE, WIVRN_SESSION_SCRIPT, xdg_state_home
 from .preflight import detect_gpu_vendor, resolve_wayvr_bin
+
+_GUI_LOCK_FD: Optional[int] = None
 
 
 def state_dir() -> Path:
@@ -32,18 +36,92 @@ def gui_pid_path() -> Path:
     return state_dir() / "vr-deck-gui.pid"
 
 
+def gui_lock_path() -> Path:
+    return state_dir() / "vr-deck-gui.lock"
+
+
+def gui_socket_path() -> Path:
+    return state_dir() / "vr-deck-gui.sock"
+
+
+def try_activate_existing_gui(show: bool = True) -> bool:
+    """If another VR Deck GUI holds the instance lock, ask it to show and return True."""
+    global _GUI_LOCK_FD
+    sock_path = gui_socket_path()
+    lock_path = gui_lock_path()
+
+    # Fast path: talk to an already-listening instance
+    if sock_path.exists():
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cli:
+                cli.settimeout(0.8)
+                cli.connect(str(sock_path))
+                cli.sendall(b"SHOW\n" if show else b"PING\n")
+            return True
+        except OSError:
+            pass
+
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        # Another process holds the lock; retry socket briefly in case it is starting up
+        if sock_path.exists():
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cli:
+                    cli.settimeout(1.0)
+                    cli.connect(str(sock_path))
+                    cli.sendall(b"SHOW\n" if show else b"PING\n")
+            except OSError:
+                pass
+        return True
+
+    os.ftruncate(fd, 0)
+    os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+    _GUI_LOCK_FD = fd
+    return False
+
+
+def release_gui_instance_lock() -> None:
+    """Release the GUI instance lock and remove stale pid/socket files on clean shutdown."""
+    global _GUI_LOCK_FD
+    if _GUI_LOCK_FD is not None:
+        try:
+            fcntl.flock(_GUI_LOCK_FD, fcntl.LOCK_UN)
+            os.close(_GUI_LOCK_FD)
+        except OSError:
+            pass
+        _GUI_LOCK_FD = None
+    for p in (gui_pid_path(), gui_socket_path()):
+        try:
+            if p.exists() or p.is_socket():
+                p.unlink()
+        except OSError:
+            pass
+
+
 def is_gui_running() -> bool:
     pid_file = gui_pid_path()
-    if not pid_file.is_file():
-        return False
-    try:
-        pid = int(pid_file.read_text(encoding="utf-8").strip())
-        if pid <= 0 or pid == os.getpid():
-            return False
-        os.kill(pid, 0)
-        return True
-    except (OSError, ValueError):
-        return False
+    if pid_file.is_file():
+        try:
+            pid = int(pid_file.read_text(encoding="utf-8").strip())
+            if pid > 0 and pid != os.getpid():
+                os.kill(pid, 0)
+                return True
+        except (OSError, ValueError):
+            pass
+    sock_path = gui_socket_path()
+    if sock_path.exists():
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cli:
+                cli.settimeout(0.3)
+                cli.connect(str(sock_path))
+                cli.sendall(b"PING\n")
+            return True
+        except OSError:
+            pass
+    return False
 
 
 def _sh_path_expr(raw_path: str) -> str:
@@ -136,32 +214,78 @@ def _pgrep_exact(pattern: str, full: bool = False) -> bool:
     return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0
 
 
+def _read_proc_entries() -> list[tuple[str, str]]:
+    """Scan /proc/<pid> once in pure Python (zero subprocess forks)."""
+    entries: list[tuple[str, str]] = []
+    my_pid = str(os.getpid())
+    try:
+        with os.scandir("/proc") as it:
+            for de in it:
+                name = de.name
+                if not name.isdigit() or name == my_pid:
+                    continue
+                base = de.path
+                try:
+                    with open(f"{base}/comm", "rb") as fc:
+                        comm = fc.read().rstrip(b"\n\r").decode("utf-8", "replace")
+                    with open(f"{base}/cmdline", "rb") as fa:
+                        cmdline = fa.read().replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+                    entries.append((comm, cmdline))
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return entries
+
+
+def _systemd_units_active(units: tuple[str, ...]) -> dict[str, bool]:
+    """Query multiple systemd user units in a single subprocess call."""
+    res = {u: False for u in units}
+    try:
+        proc = subprocess.run(
+            ["systemctl", "--user", "is-active", *units],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        for u, line in zip(units, proc.stdout.splitlines()):
+            res[u] = line.strip() == "active"
+    except Exception:
+        pass
+    return res
+
+
 def _systemd_user_active(unit: str) -> bool:
-    proc = subprocess.run(
-        ["systemctl", "--user", "is-active", "--quiet", unit],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    return proc.returncode == 0
+    return _systemd_units_active((unit,)).get(unit, False)
 
 
 def probe_vr_status(cfg: AppConfig) -> VrStatus:
+    procs = _read_proc_entries()
+    comms = {c for c, _ in procs}
+    cmdlines = [cmd for _, cmd in procs]
+    cmdlines_low = [cmd.lower() for cmd in cmdlines]
+
     companion_active = False
     if cfg.companion_cmd.strip():
-        exe = Path(shlex.split(cfg.companion_cmd.strip())[0]).name
-        companion_active = _pgrep_exact(exe, full=True)
-    slimevr_active = _pgrep_exact("slimevr", full=True) or (Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "SlimeVRRpc").exists()
+        exe = Path(shlex.split(cfg.companion_cmd.strip())[0]).name.lower()
+        companion_active = any(exe in c.lower() or exe in cmd for (c, _), cmd in zip(procs, cmdlines_low))
+
+    runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    slimevr_active = any("slimevr" in c.lower() or "slimevr" in cmd for (c, _), cmd in zip(procs, cmdlines_low)) or (
+        runtime_dir / "SlimeVRRpc"
+    ).exists()
+
+    # Only invoke systemctl if we might have systemd-managed units or need authoritative state
+    units = _systemd_units_active(("wayvr-overlay.service", "vr-deck-osc.service", "hr-osc-bridge.service"))
     return VrStatus(
-        wivrn_server_active=_pgrep_exact("wivrn-server"),
-        wivrn_dashboard_active=_pgrep_exact("wivrn-dashboard"),
-        wayvr_active=_systemd_user_active("wayvr-overlay.service") or _pgrep_exact("wayvr"),
-        vrchat_active=_pgrep_exact("VRChat.exe", full=True) or _pgrep_exact("438100", full=True),
+        wivrn_server_active="wivrn-server" in comms,
+        wivrn_dashboard_active="wivrn-dashboard" in comms or any("wivrn-dashboard" in c for c in cmdlines_low),
+        wayvr_active=units["wayvr-overlay.service"] or "wayvr" in comms,
+        vrchat_active=any("vrchat.exe" in c or "438100" in c for c in cmdlines_low),
         slimevr_active=slimevr_active,
         companion_active=companion_active,
-        external_osc_active=(
-            _systemd_user_active("vr-deck-osc.service") or _systemd_user_active("hr-osc-bridge.service")
-        ),
+        external_osc_active=units["vr-deck-osc.service"] or units["hr-osc-bridge.service"],
     )
 
 
@@ -327,9 +451,14 @@ class IncrementalFileTailer:
                 self._offset = 0
             if not self._primed:
                 self._primed = True
-                raw = self.path.read_text(encoding="utf-8", errors="replace")
-                self._offset = self.path.stat().st_size
-                lines = raw.splitlines()
+                max_tail = 65536
+                with self.path.open("rb") as fh:
+                    if size > max_tail:
+                        fh.seek(size - max_tail)
+                        fh.readline()  # discard partial first line
+                    chunk = fh.read()
+                    self._offset = fh.tell()
+                lines = chunk.decode("utf-8", errors="replace").splitlines()
                 return lines[-self._initial_lines :] if lines else []
             if size == self._offset:
                 return []

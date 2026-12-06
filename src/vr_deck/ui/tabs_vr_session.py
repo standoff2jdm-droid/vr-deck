@@ -50,6 +50,7 @@ class VrSessionTab(QWidget):
         self._on_save_config = on_save_config
         self._on_log = on_log
         self._last_status = VrStatus()
+        self._last_status_key: tuple[VrStatus, str] | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 10, 10, 10)
@@ -290,6 +291,10 @@ class VrSessionTab(QWidget):
     def update_status(self, st: VrStatus) -> None:
         self._last_status = st
         lang = detect_language(self._get_config().language)
+        key = (st, lang)
+        if key == self._last_status_key:
+            return
+        self._last_status_key = key
         mapping = {
             "wivrn_server": (st.wivrn_server_active, "vr.on", "vr.off", "ok", "muted"),
             "wivrn_dash": (st.wivrn_dashboard_active, "vr.open", "vr.closed", "info", "muted"),

@@ -21,17 +21,25 @@ class StatusPill(QLabel):
 
     def __init__(self, text: str = "--", state: str = "muted", parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
+        self._cur_state: str | None = None
+        self._cur_text: str | None = None
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.set_state(state, text)
 
     def set_state(self, state: str, text: str | None = None) -> None:
-        if text is not None:
+        target_text = self._cur_text if text is None else text
+        if state == self._cur_state and target_text == self._cur_text:
+            return
+        if text is not None and text != self._cur_text:
+            self._cur_text = text
             self.setText(text)
-        bg, fg, border = self._PALETTE.get(state, self._PALETTE["muted"])
-        self.setStyleSheet(
-            f"background-color: {bg}; color: {fg}; border: 1px solid {border}; "
-            "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 700;"
-        )
+        if state != self._cur_state:
+            self._cur_state = state
+            bg, fg, border = self._PALETTE.get(state, self._PALETTE["muted"])
+            self.setStyleSheet(
+                f"background-color: {bg}; color: {fg}; border: 1px solid {border}; "
+                "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 700;"
+            )
 
 
 class MetricCard(QFrame):
@@ -39,6 +47,8 @@ class MetricCard(QFrame):
 
     def __init__(self, title: str, accent_hex: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._cur_value: str | None = None
+        self._cur_sub: str | None = None
         self.setObjectName("Card")
         self.setStyleSheet(
             f"QFrame#Card {{ background-color: #161b22; border: 1px solid #262c36; "
@@ -60,8 +70,12 @@ class MetricCard(QFrame):
         layout.addWidget(self.sub_lbl)
 
     def set_metric(self, value: str, sub: str) -> None:
-        self.value_lbl.setText(value)
-        self.sub_lbl.setText(sub)
+        if value != self._cur_value:
+            self._cur_value = value
+            self.value_lbl.setText(value)
+        if sub != self._cur_sub:
+            self._cur_sub = sub
+            self.sub_lbl.setText(sub)
 
 
 class HeartRateChart(QWidget):

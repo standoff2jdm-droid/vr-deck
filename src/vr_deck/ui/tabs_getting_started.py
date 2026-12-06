@@ -5,7 +5,7 @@ import asyncio
 import threading
 from typing import Callable
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -26,9 +26,26 @@ from ..config import AppConfig, normalize_hex_key
 from ..fork_builder import run_auto_setup
 from ..i18n import detect_language, tr
 from ..miband7_ble import scan_ble_hr_devices, test_hr_sensor_once
-from ..preflight import detect_gpu_vendor, run_preflight_checks
+from ..preflight import CheckResult, detect_gpu_vendor, run_preflight_checks
 from ..vr_session import stop_external_osc_units
 from .widgets import StatusPill
+
+
+class _PreflightWorker(QThread):
+    results_ready = Signal(list, str)
+
+    def __init__(self, cfg: AppConfig, gpu_vendor: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.cfg = cfg
+        self.gpu_vendor = gpu_vendor
+
+    def run(self) -> None:
+        try:
+            gpu = self.gpu_vendor or detect_gpu_vendor().upper()
+            res = run_preflight_checks(self.cfg)
+            self.results_ready.emit(res, gpu)
+        except Exception:
+            self.results_ready.emit([], "UNKNOWN")
 
 
 class _SetupWorker(QThread):
@@ -135,6 +152,10 @@ class GettingStartedTab(QWidget):
         self._worker: _SetupWorker | None = None
         self._scan_thread: _WizardBleScanThread | None = None
         self._test_thread: _WizardTestThread | None = None
+        self._preflight_thread: _PreflightWorker | None = None
+        self._preflight_pending = False
+        self._last_results: list[CheckResult] = []
+        self._gpu_vendor = ""
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 10, 10, 10)
@@ -354,7 +375,7 @@ class GettingStartedTab(QWidget):
 
         self.retranslate(detect_language(cfg.language))
         self._update_hr_visibility()
-        self.refresh_checks()
+        QTimer.singleShot(50, self.refresh_checks)
 
     def _lang(self) -> str:
         return detect_language(self._get_config().language)
@@ -397,7 +418,8 @@ class GettingStartedTab(QWidget):
         self.btn_install_all.setText(tr(lang, "gs.install_all"))
         self.btn_cancel.setText(tr(lang, "gs.cancel_install"))
         self._update_hr_visibility()
-        self.refresh_checks()
+        if self._last_results:
+            self._render_checks(self._last_results, self._gpu_vendor or "UNKNOWN")
 
     def _update_hr_visibility(self) -> None:
         lang = self._lang()
@@ -555,16 +577,39 @@ class GettingStartedTab(QWidget):
             self._append_setup_log(tr(lang, "gs.install_done_err", msg=msg))
         self.refresh_checks()
 
+    def shutdown(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.stop_ev.set()
+        for t in (self._preflight_thread, self._scan_thread, self._test_thread, self._worker):
+            if t is not None and t.isRunning():
+                t.wait(800)
+
     def refresh_checks(self) -> None:
+        if self._preflight_thread is not None and self._preflight_thread.isRunning():
+            self._preflight_pending = True
+            return
+        self._preflight_pending = False
+        self.btn_refresh.setEnabled(False)
+        self._preflight_thread = _PreflightWorker(self._get_config(), self._gpu_vendor, self)
+        self._preflight_thread.results_ready.connect(self._on_checks_ready)
+        self._preflight_thread.start()
+
+    def _on_checks_ready(self, results: list, gpu: str) -> None:
+        self._last_results = list(results)
+        self._gpu_vendor = gpu
+        self.btn_refresh.setEnabled(True)
+        self._render_checks(self._last_results, gpu)
+        if self._preflight_pending:
+            self.refresh_checks()
+
+    def _render_checks(self, results: list[CheckResult], gpu: str) -> None:
         lang = self._lang()
         while self._checks_box.count() > 0:
             item = self._checks_box.takeAt(0)
             if item.widget() is not None:
                 item.widget().deleteLater()
 
-        results = run_preflight_checks(self._get_config())
         ok_count = sum(1 for r in results if r.status == "ok")
-        gpu = detect_gpu_vendor().upper()
         self.checks_hdr.setText(
             f"{tr(lang, 'gs.checks_title')} — {tr(lang, 'gs.checks_summary', ok=ok_count, total=len(results), gpu=gpu)}"
         )

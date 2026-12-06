@@ -22,7 +22,7 @@ from vr_deck.miband7_ble import (
 from vr_deck.osc_service import encode_osc_message
 from vr_deck.preflight import run_preflight_checks
 from vr_deck.telemetry import GPUMonitor, SystemTelemetry, format_vrchat_chatbox
-from vr_deck.vr_session import render_compact_wivrn_session_sh
+from vr_deck.vr_session import IncrementalFileTailer, VrStatus, probe_vr_status, render_compact_wivrn_session_sh
 
 
 def test_encode_osc_message_padding_and_types():
@@ -174,19 +174,43 @@ def test_bundled_patches_preflight_and_compact_script(tmp_path):
     assert subprocess.run(["sh", "-n", str(sh_path)], check=False).returncode == 0
 
 
-def test_gui_main_window_bilingual_smoke(monkeypatch):
-    from PySide6.QtWidgets import QApplication
-    from vr_deck.ui.main_window import MainWindow
+def test_tailer_and_proc_probe(tmp_path):
+    big = tmp_path / "big.log"
+    lines = [f"line-{i:05d} " + ("x" * 100) for i in range(1000)]
+    big.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    tailer = IncrementalFileTailer(big, initial_lines=10)
+    first = tailer.poll()
+    assert len(first) == 10
+    assert first[-1].startswith("line-00999 ")
+    assert tailer.poll() == []
 
+    st = probe_vr_status(AppConfig())
+    assert isinstance(st, VrStatus)
+
+
+def test_gui_main_window_bilingual_smoke(monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QApplication
+    import vr_deck.ui.main_window as mw
+    from vr_deck.ui.widgets import StatusPill
+
+    cfg_path = tmp_path / "config.json"
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(mw, "load_config", lambda: load_config(cfg_path))
+    monkeypatch.setattr(mw, "save_config", lambda c: save_config(c, cfg_path))
     app = QApplication.instance() or QApplication([])
-    win = MainWindow(start_osc=False)
+    pill = StatusPill("ON", "ok")
+    pill.set_state("ok", "ON")
+    assert pill._cur_state == "ok"
+
+    win = mw.MainWindow(start_osc=False)
     assert win.tabs.count() == 4
     assert win.tab_started.cmb_slimevr_mode.count() == 4
-    win.cmb_lang.setCurrentIndex(0)  # RU
-    assert win.tabs.tabText(0) == "Быстрый старт"
-    win.cmb_lang.setCurrentIndex(1)  # EN
-    assert win.tabs.tabText(0) == "Getting Started"
+    for _ in range(4):
+        win.cmb_lang.setCurrentIndex(0)  # RU
+        assert win.tabs.tabText(0) == "Быстрый старт"
+        win.cmb_lang.setCurrentIndex(1)  # EN
+        assert win.tabs.tabText(0) == "Getting Started"
     win.force_quit()
     app.processEvents()
     os.environ.pop("QT_QPA_PLATFORM", None)

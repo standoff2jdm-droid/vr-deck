@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import importlib.resources
 import os
+import socket
 import sys
+import threading
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, Signal
+from PySide6.QtCore import QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QCloseEvent, QIcon
 from PySide6.QtWidgets import (
     QApplication,
@@ -28,15 +30,19 @@ from ..i18n import detect_language, tr
 from ..osc_service import BridgeSnapshot, OscBridgeEngine
 from ..preflight import apply_rapl_permission_fix
 from ..vr_session import (
+    VrStatus,
     gui_pid_path,
+    gui_socket_path,
     launch_companion,
     launch_slimevr,
     launch_vrchat,
     launch_wivrn_dashboard,
     probe_vr_status,
+    release_gui_instance_lock,
     start_wayvr_overlay,
     stop_external_osc_units,
     stop_wayvr_overlay,
+    try_activate_existing_gui,
     write_compact_wivrn_session_sh,
 )
 from .tabs_getting_started import GettingStartedTab
@@ -57,6 +63,96 @@ def _load_app_icon() -> QIcon:
     return QIcon.fromTheme("applications-games")
 
 
+class _StatusPoller(QThread):
+    """Non-blocking background worker polling /proc and systemd units off the Qt GUI thread."""
+
+    status_ready = Signal(object)
+
+    def __init__(self, get_cfg, is_visible_fn, parent=None) -> None:
+        super().__init__(parent)
+        self._get_cfg = get_cfg
+        self._is_visible = is_visible_fn
+        self._wake = threading.Event()
+        self._stop = False
+        self._last: VrStatus | None = None
+
+    def trigger_now(self) -> None:
+        self._wake.set()
+
+    def stop(self) -> None:
+        self._stop = True
+        self._wake.set()
+
+    def run(self) -> None:
+        while not self._stop:
+            try:
+                st = probe_vr_status(self._get_cfg())
+                if st != self._last:
+                    self._last = st
+                    self.status_ready.emit(st)
+            except Exception:
+                pass
+            interval = 2.5 if self._is_visible() else 6.0
+            self._wake.wait(interval)
+            self._wake.clear()
+
+
+class _IpcActivateServer(QThread):
+    """Single-instance Unix socket server waking the existing GUI window."""
+
+    show_requested = Signal()
+
+    def __init__(self, sock_path: Path, parent=None) -> None:
+        super().__init__(parent)
+        self._sock_path = sock_path
+        self._stop = False
+        self._srv: socket.socket | None = None
+
+    def stop(self) -> None:
+        self._stop = True
+        if self._srv is not None:
+            try:
+                self._srv.close()
+            except OSError:
+                pass
+
+    def run(self) -> None:
+        try:
+            if self._sock_path.exists() or self._sock_path.is_socket():
+                self._sock_path.unlink()
+        except OSError:
+            pass
+        try:
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(str(self._sock_path))
+            os.chmod(self._sock_path, 0o600)
+            srv.listen(4)
+            srv.settimeout(0.5)
+            self._srv = srv
+        except OSError:
+            return
+        try:
+            while not self._stop:
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                with conn:
+                    try:
+                        cmd = conn.recv(64).decode("utf-8", "ignore").strip().upper()
+                        if cmd == "SHOW":
+                            self.show_requested.emit()
+                    except OSError:
+                        pass
+        finally:
+            try:
+                srv.close()
+            except OSError:
+                pass
+
+
 class MainWindow(QMainWindow):
     """VR Deck top-level window hosting Setup Wizard, VR Launch, OSC/Telemetry, and Logs."""
 
@@ -67,7 +163,9 @@ class MainWindow(QMainWindow):
         super().__init__()
         self._cfg: AppConfig = load_config()
         self._quitting = False
+        self._win_visible = True
         self._last_snap = BridgeSnapshot()
+        self._ipc_server: _IpcActivateServer | None = None
 
         self.setWindowTitle(f"VR Deck v{__version__}")
         self.setWindowIcon(_load_app_icon())
@@ -152,17 +250,21 @@ class MainWindow(QMainWindow):
 
         if self._cfg.onboarding_completed:
             self.tabs.setCurrentWidget(self.tab_session)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
 
         root_layout.addWidget(self.tabs, 1)
 
         self._setup_tray()
         self._retranslate_all()
 
-        self._poll_timer = QTimer(self)
-        self._poll_timer.setInterval(1200)
-        self._poll_timer.timeout.connect(self._tick)
-        self._poll_timer.start()
-        self._tick()
+        self._status_poller = _StatusPoller(self._get_cfg, lambda: self._win_visible, self)
+        self._status_poller.status_ready.connect(self._on_status_ready)
+        self._status_poller.start()
+
+        self._log_poll_timer = QTimer(self)
+        self._log_poll_timer.setInterval(1500)
+        self._log_poll_timer.timeout.connect(self._poll_visible_logs)
+        self._log_poll_timer.start()
 
         if start_osc:
             self.start_osc()
@@ -194,6 +296,7 @@ class MainWindow(QMainWindow):
         self.act_suite.setText(tr(lang, "tray.start_suite"))
         self.act_quit.setText(tr(lang, "tray.quit"))
         self._on_snapshot(self._last_snap)
+        self._on_status_ready(self.tab_session._last_status)
 
     def _get_cfg(self) -> AppConfig:
         return self._cfg
@@ -217,13 +320,36 @@ class MainWindow(QMainWindow):
         )
         self.act_tray_osc.setText(tr(lang, "tray.stop_osc" if snap.running else "tray.start_osc"))
 
-    def _tick(self) -> None:
+    def _on_status_ready(self, st: VrStatus) -> None:
         lang = self._lang()
-        st = probe_vr_status(self._cfg)
         self.tab_session.update_status(st)
         self.hdr_wivrn.set_state("ok" if st.wivrn_server_active else "muted", tr(lang, "pill.wivrn_on" if st.wivrn_server_active else "pill.wivrn_off"))
         self.hdr_wayvr.set_state("ok" if st.wayvr_active else "muted", tr(lang, "pill.wayvr_on" if st.wayvr_active else "pill.wayvr_off"))
-        self.tab_logs.poll_files()
+
+    def _poll_visible_logs(self) -> None:
+        if self.isVisible() and self.tabs.currentWidget() is self.tab_logs:
+            self.tab_logs.poll_files()
+
+    def _on_tab_changed(self, _idx: int) -> None:
+        if self.tabs.currentWidget() is self.tab_logs:
+            self.tab_logs.poll_files()
+        elif self.tabs.currentWidget() is self.tab_session:
+            self._status_poller.trigger_now()
+
+    def start_ipc_server(self) -> None:
+        if self._ipc_server is None:
+            self._ipc_server = _IpcActivateServer(gui_socket_path(), self)
+            self._ipc_server.show_requested.connect(self._restore_from_tray)
+            self._ipc_server.start()
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        self._win_visible = True
+        super().showEvent(event)
+        self._status_poller.trigger_now()
+
+    def hideEvent(self, event) -> None:  # type: ignore[override]
+        self._win_visible = False
+        super().hideEvent(event)
 
     def _setup_tray(self) -> None:
         self.tray = QSystemTrayIcon(_load_app_icon(), self)
@@ -280,6 +406,7 @@ class MainWindow(QMainWindow):
     def start_or_restart_wayvr(self) -> None:
         ok, msg = start_wayvr_overlay(self._cfg)
         self._append_log("session", msg)
+        self._status_poller.trigger_now()
         if not ok:
             QMessageBox.warning(self, "WayVR", msg)
 
@@ -289,27 +416,32 @@ class MainWindow(QMainWindow):
         stop_external_osc_units()
         if self._osc.is_running:
             self._osc.stop()
+        self._status_poller.trigger_now()
 
     def _pause_osc_for_test(self) -> None:
         stop_external_osc_units()
         if self._osc.is_running:
             self._osc.stop()
+        self._status_poller.trigger_now()
 
     def launch_vrchat_action(self) -> None:
         ok, msg = launch_vrchat(self._cfg)
         self._append_log("session", msg)
+        self._status_poller.trigger_now()
         if not ok:
             QMessageBox.warning(self, "VRChat", msg)
 
     def launch_slimevr_action(self) -> None:
         ok, msg = launch_slimevr(self._cfg)
         self._append_log("session", msg)
+        self._status_poller.trigger_now()
         if not ok:
             QMessageBox.warning(self, "SlimeVR", msg)
 
     def open_wivrn_dashboard(self) -> None:
         ok, msg = launch_wivrn_dashboard()
         self._append_log("session", msg)
+        self._status_poller.trigger_now()
         if not ok:
             QMessageBox.warning(self, "WiVRn", msg)
 
@@ -330,6 +462,7 @@ class MainWindow(QMainWindow):
         if self._cfg.auto_launch_game:
             _, vmsg = launch_vrchat(self._cfg)
             self._append_log("session", vmsg)
+        self._status_poller.trigger_now()
 
     def _wire_hook_action(self) -> None:
         ok, msg = write_compact_wivrn_session_sh(self._cfg)
@@ -362,7 +495,13 @@ class MainWindow(QMainWindow):
         if self._quitting:
             return
         self._quitting = True
-        self._poll_timer.stop()
+        self._log_poll_timer.stop()
+        self._status_poller.stop()
+        self._status_poller.wait(1000)
+        if self._ipc_server is not None:
+            self._ipc_server.stop()
+            self._ipc_server.wait(1000)
+        self.tab_started.shutdown()
         if self._osc.is_running:
             self._osc.stop()
         self.tab_logs.shutdown()
@@ -371,7 +510,10 @@ class MainWindow(QMainWindow):
 
 
 def run_gui(minimized: bool = False, start_osc: bool = False) -> int:
-    """Launch the PySide6 desktop GUI."""
+    """Launch the PySide6 desktop GUI (single instance; wakes existing tray window)."""
+    if try_activate_existing_gui(show=not minimized):
+        return 0
+
     pid_file = gui_pid_path()
     pid_file.write_text(str(os.getpid()), encoding="utf-8")
 
@@ -382,6 +524,7 @@ def run_gui(minimized: bool = False, start_osc: bool = False) -> int:
     app.setQuitOnLastWindowClosed(False)
 
     win = MainWindow(start_osc=start_osc)
+    win.start_ipc_server()
     if minimized or load_config().start_minimized:
         win.hide()
     else:
@@ -389,8 +532,4 @@ def run_gui(minimized: bool = False, start_osc: bool = False) -> int:
     try:
         return app.exec()
     finally:
-        try:
-            if pid_file.is_file() and pid_file.read_text(encoding="utf-8").strip() == str(os.getpid()):
-                pid_file.unlink()
-        except OSError:
-            pass
+        release_gui_instance_lock()

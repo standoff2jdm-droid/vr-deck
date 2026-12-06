@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from typing import Callable
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -58,6 +58,14 @@ class OscTelemetryTab(QWidget):
         self._scan_thread: _BleScanThread | None = None
         self._gpu_vendor = detect_gpu_vendor().upper()
         self._last_snap = BridgeSnapshot()
+        self._last_toggle_state: tuple[bool, str] | None = None
+        self._last_preview: str | None = None
+        self._last_len_text: str | None = None
+        self._last_gpu_title: str | None = None
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(250)
+        self._save_timer.timeout.connect(self._flush_live_settings)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(14, 14, 14, 14)
@@ -290,6 +298,9 @@ class OscTelemetryTab(QWidget):
         return cfg
 
     def _apply_live_settings(self) -> None:
+        self._save_timer.start()
+
+    def _flush_live_settings(self) -> None:
         self._on_save_config(self._collect_config())
 
     def _save_all(self) -> None:
@@ -330,14 +341,17 @@ class OscTelemetryTab(QWidget):
     def update_snapshot(self, snap: BridgeSnapshot) -> None:
         self._last_snap = snap
         lang = detect_language(self._get_config().language)
-        if snap.running:
-            self.btn_osc_toggle.setText(tr(lang, "osc.stop"))
-            self.btn_osc_toggle.setObjectName("Danger")
-        else:
-            self.btn_osc_toggle.setText(tr(lang, "osc.start"))
-            self.btn_osc_toggle.setObjectName("Success")
-        self.btn_osc_toggle.style().unpolish(self.btn_osc_toggle)
-        self.btn_osc_toggle.style().polish(self.btn_osc_toggle)
+        toggle_state = (snap.running, lang)
+        if toggle_state != self._last_toggle_state:
+            self._last_toggle_state = toggle_state
+            if snap.running:
+                self.btn_osc_toggle.setText(tr(lang, "osc.stop"))
+                self.btn_osc_toggle.setObjectName("Danger")
+            else:
+                self.btn_osc_toggle.setText(tr(lang, "osc.start"))
+                self.btn_osc_toggle.setObjectName("Success")
+            self.btn_osc_toggle.style().unpolish(self.btn_osc_toggle)
+            self.btn_osc_toggle.style().polish(self.btn_osc_toggle)
 
         self.card_hr.set_metric(
             f"{snap.bpm} BPM" if snap.hr_connected and snap.bpm > 0 else "--",
@@ -350,7 +364,10 @@ class OscTelemetryTab(QWidget):
         if st is not None:
             if st.gpu_vendor != "unknown":
                 self._gpu_vendor = st.gpu_vendor.upper()
-                self.card_gpu.title_lbl.setText(tr(lang, "osc.card_gpu", vendor=self._gpu_vendor))
+                gpu_title = tr(lang, "osc.card_gpu", vendor=self._gpu_vendor)
+                if gpu_title != self._last_gpu_title:
+                    self._last_gpu_title = gpu_title
+                    self.card_gpu.title_lbl.setText(gpu_title)
             hmd_val = f"{st.hmd_battery_pct}%{'+' if st.hmd_charging else ''}" if st.hmd_battery_pct is not None else "--"
             self.card_hmd.set_metric(hmd_val, "WiVRn USB+" if st.hmd_charging else ("WiVRn" if st.hmd_battery_pct is not None else "--"))
             cpu_val = f"{st.cpu_pct}%" if st.cpu_pct is not None else "--"
@@ -367,5 +384,10 @@ class OscTelemetryTab(QWidget):
             self.card_cpu.set_metric("--", "--")
             self.card_gpu.set_metric("--", "--")
 
-        self.preview_box.setPlainText(snap.chatbox_preview)
-        self.preview_len_lbl.setText(tr(lang, "osc.chars_pkts", n=len(snap.chatbox_preview), pkts=snap.packets_sent))
+        if snap.chatbox_preview != self._last_preview:
+            self._last_preview = snap.chatbox_preview
+            self.preview_box.setPlainText(snap.chatbox_preview)
+        len_text = tr(lang, "osc.chars_pkts", n=len(snap.chatbox_preview), pkts=snap.packets_sent)
+        if len_text != self._last_len_text:
+            self._last_len_text = len_text
+            self.preview_len_lbl.setText(len_text)
