@@ -30,6 +30,7 @@ from ..preflight import apply_rapl_permission_fix
 from ..vr_session import (
     gui_pid_path,
     launch_companion,
+    launch_slimevr,
     launch_vrchat,
     launch_wivrn_dashboard,
     probe_vr_status,
@@ -128,6 +129,7 @@ class MainWindow(QMainWindow):
             self._handle_action,
             lambda m: self._append_log("session", m),
             self.tab_osc.sync_from_config,
+            self._pause_osc_for_test,
         )
         self.tab_session = VrSessionTab(
             self._get_cfg,
@@ -136,6 +138,7 @@ class MainWindow(QMainWindow):
             self.start_or_restart_wayvr,
             self.stop_overlays_and_osc,
             self.launch_vrchat_action,
+            self.launch_slimevr_action,
             self.open_wivrn_dashboard,
             self._wire_hook_action,
             lambda m: self._append_log("session", m),
@@ -287,11 +290,22 @@ class MainWindow(QMainWindow):
         if self._osc.is_running:
             self._osc.stop()
 
+    def _pause_osc_for_test(self) -> None:
+        stop_external_osc_units()
+        if self._osc.is_running:
+            self._osc.stop()
+
     def launch_vrchat_action(self) -> None:
         ok, msg = launch_vrchat(self._cfg)
         self._append_log("session", msg)
         if not ok:
             QMessageBox.warning(self, "VRChat", msg)
+
+    def launch_slimevr_action(self) -> None:
+        ok, msg = launch_slimevr(self._cfg)
+        self._append_log("session", msg)
+        if not ok:
+            QMessageBox.warning(self, "SlimeVR", msg)
 
     def open_wivrn_dashboard(self) -> None:
         ok, msg = launch_wivrn_dashboard()
@@ -308,6 +322,9 @@ class MainWindow(QMainWindow):
         if self._cfg.companion_cmd.strip():
             _, cmsg = launch_companion(self._cfg)
             self._append_log("session", cmsg)
+        if self._cfg.auto_start_slimevr:
+            _, smsg = launch_slimevr(self._cfg)
+            self._append_log("session", smsg)
         if self._cfg.auto_start_osc and not self._osc.is_running:
             self.start_osc()
         if self._cfg.auto_launch_game:

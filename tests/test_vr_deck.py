@@ -7,7 +7,7 @@ import struct
 import subprocess
 
 from vr_deck.config import AppConfig, load_config, save_config
-from vr_deck.fork_builder import get_bundled_wayvr_patches, get_bundled_wivrn_patches
+from vr_deck.fork_builder import get_bundled_wayvr_patches, get_bundled_wivrn_patches, install_slimevr
 from vr_deck.i18n import _STRINGS, tr
 from vr_deck.miband7_ble import (
     Huami2021Decoder,
@@ -121,12 +121,23 @@ def test_hr_parsers_and_ppg_estimator():
 
 def test_config_roundtrip_and_i18n_parity(tmp_path):
     p = tmp_path / "config.json"
-    cfg = AppConfig(language="ru", hr_source="ble_hr", chatbox_compact=True, chatbox_custom_note="VR")
+    cfg = AppConfig(
+        language="ru",
+        hr_source="ble_hr",
+        chatbox_compact=True,
+        chatbox_custom_note="VR",
+        slimevr_mode="flatpak",
+        slimevr_cmd="flatpak run dev.slimevr.SlimeVR",
+        auto_start_slimevr=True,
+    )
     save_config(cfg, p)
     loaded = load_config(p)
     assert loaded.language == "ru"
     assert loaded.hr_source == "ble_hr"
     assert loaded.chatbox_compact is True
+    assert loaded.slimevr_mode == "flatpak"
+    assert loaded.slimevr_cmd == "flatpak run dev.slimevr.SlimeVR"
+    assert loaded.auto_start_slimevr is True
 
     assert set(_STRINGS["en"].keys()) == set(_STRINGS["ru"].keys())
     assert "Быстрый старт" == tr("ru", "tab.started")
@@ -141,11 +152,23 @@ def test_bundled_patches_preflight_and_compact_script(tmp_path):
 
     results = run_preflight_checks(AppConfig())
     assert any(r.check_id == "wivrn" for r in results)
+    assert any(r.check_id == "slimevr" for r in results)
 
-    script = render_compact_wivrn_session_sh(AppConfig(companion_cmd="/usr/bin/vrcx-0"))
+    ok_skip, msg_skip = install_slimevr("skip", AppConfig(), lambda _m: None)
+    assert ok_skip is True
+    assert "skip" in msg_skip.lower()
+
+    script = render_compact_wivrn_session_sh(
+        AppConfig(
+            companion_cmd="/usr/bin/vrcx-0",
+            auto_start_slimevr=True,
+            slimevr_cmd="flatpak run dev.slimevr.SlimeVR",
+        )
+    )
     lines = [ln for ln in script.splitlines() if ln.strip()]
-    assert len(lines) <= 8
+    assert len(lines) <= 9
     assert "'$HOME" not in script
+    assert "dev.slimevr.SlimeVR" in script
     sh_path = tmp_path / "wivrn-session.sh"
     sh_path.write_text(script, encoding="utf-8")
     assert subprocess.run(["sh", "-n", str(sh_path)], check=False).returncode == 0
@@ -159,6 +182,7 @@ def test_gui_main_window_bilingual_smoke(monkeypatch):
     app = QApplication.instance() or QApplication([])
     win = MainWindow(start_osc=False)
     assert win.tabs.count() == 4
+    assert win.tab_started.cmb_slimevr_mode.count() == 4
     win.cmb_lang.setCurrentIndex(0)  # RU
     assert win.tabs.tabText(0) == "Быстрый старт"
     win.cmb_lang.setCurrentIndex(1)  # EN

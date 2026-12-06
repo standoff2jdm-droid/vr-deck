@@ -439,7 +439,8 @@ async def test_hr_sensor_once(
     source: str,
     mac: str = "",
     auth_key_hex: str = "",
-    timeout_sec: float = 14.0,
+    timeout_sec: float = 25.0,
+    progress_cb: Optional[Callable[[str], None]] = None,
 ) -> tuple[bool, str]:
     """Connect to BLE HR sensor or Mi Band 7 once, wait for first BPM sample, and report status."""
     stop_ev = threading.Event()
@@ -452,6 +453,8 @@ async def test_hr_sensor_once(
             stop_ev.set()
 
     def on_log(msg: str) -> None:
+        if progress_cb is not None:
+            progress_cb(msg)
         if any(k in msg.lower() for k in ("error", "invalid", "rejected", "not advertising", "not expose")):
             last_err.append(msg)
 
@@ -475,7 +478,7 @@ async def test_hr_sensor_once(
             return True, f"OK — {got_bpm[-1]} BPM"
         if last_err:
             return False, last_err[-1]
-        return False, "Timed out waiting for heart rate reading (put watch on wrist & turn off phone BT)"
+        return False, "__TIMEOUT__"
     finally:
         task.cancel()
         try:

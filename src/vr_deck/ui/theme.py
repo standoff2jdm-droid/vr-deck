@@ -46,19 +46,19 @@ QFrame#Card, QGroupBox {
 }
 
 QGroupBox {
-    margin-top: 14px;
-    padding: 18px 14px 12px 14px;
+    margin-top: 8px;
+    padding: 28px 14px 12px 14px;
     font-weight: 700;
     color: #cbd5e1;
 }
 
 QGroupBox::title {
-    subcontrol-origin: margin;
+    subcontrol-origin: border;
     subcontrol-position: top left;
     left: 14px;
-    top: 2px;
-    padding: 0 6px;
-    background-color: #0d1117;
+    top: 7px;
+    padding: 0 2px;
+    background: transparent;
     color: #94a3b8;
 }
 
@@ -142,6 +142,8 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
     border-radius: 6px;
     padding: 6px 10px;
     min-height: 20px;
+    selection-background-color: #0284c7;
+    selection-color: #ffffff;
 }
 
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {

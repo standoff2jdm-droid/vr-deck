@@ -7,11 +7,13 @@ Friendly desktop control deck, **first-run auto-installer**, VR session launcher
 ## Key Features
 
 - **First-Run Auto-Setup Wizard (`Getting Started` / `Быстрый старт`)**
-  - Select what you need (`Patched WiVRn` with single-pass NVENC + parallel eye encoding, `Patched WayVR` with watch fix + pose freeze + KDE RU/US keyboard sync, optional `VRCX-0` source/AppImage build, CPU power RAPL permissions, compact `wivrn-session.sh`).
+  - Select what you need (`Patched WiVRn` with single-pass NVENC + parallel eye encoding + SolarXR enabled, `Patched WayVR` with watch fix + pose freeze + KDE RU/US keyboard sync, optional `SlimeVR FBT` via official AppImage / Flatpak / Arch AUR, optional `VRCX-0` source/AppImage build, CPU power RAPL permissions, compact `wivrn-session.sh`).
   - Guided **Watch / Heart Rate Sensor** setup right inside onboarding:
     - **Standard Bluetooth HR (0x180D)** (Polar, Garmin, Coospo, etc. — zero Auth Key needed)
     - **Xiaomi Mi Band 7 Direct BLE** (BLE scan + Auth Key helper + live connection test)
     - **Pulsoid / Local HTTP**
+- **SlimeVR Full-Body Tracking Integration**
+  - Installs SlimeVR Server (`SlimeVR-amd64.AppImage` / `SlimeVR-aarch64.AppImage`, Flatpak `dev.slimevr.SlimeVR`, or AUR `slimevr-bin`), builds WiVRn with `-DWIVRN_FEATURE_SOLARXR=ON`, and adds 1-click launch + `wivrn-session.sh` autostart in `VR & Launch`.
 - **Intel & AMD Hardware Support**
   - **CPUs:** Intel (`coretemp` + RAPL) & AMD Ryzen (`k10temp`/`zenpower`/`zenergy`/`amd_energy`).
   - **GPUs:** NVIDIA (`libnvidia-ml.so.1` NVML + `nvenc`) & AMD Radeon (`amdgpu` DRM/hwmon `gpu_busy_percent`/`power1_average`/`edge` + `vaapi`/`vulkan`).

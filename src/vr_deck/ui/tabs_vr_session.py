@@ -39,6 +39,7 @@ class VrSessionTab(QWidget):
         on_start_wayvr: Callable[[], None],
         on_stop_overlays: Callable[[], None],
         on_launch_vrchat: Callable[[], None],
+        on_launch_slimevr: Callable[[], None],
         on_launch_dashboard: Callable[[], None],
         on_wire_hook: Callable[[], None],
         on_log: Callable[[str], None],
@@ -66,7 +67,7 @@ class VrSessionTab(QWidget):
 
         self._pills: dict[str, StatusPill] = {}
         self._pill_labels: dict[str, QLabel] = {}
-        for idx, key in enumerate(("wivrn_server", "wivrn_dash", "wayvr", "vrchat", "companion", "ext_osc")):
+        for idx, key in enumerate(("wivrn_server", "wivrn_dash", "wayvr", "vrchat", "slimevr", "companion", "ext_osc")):
             r, c = divmod(idx, 3)
             cell = QHBoxLayout()
             lbl = QLabel()
@@ -98,6 +99,9 @@ class VrSessionTab(QWidget):
         self.btn_vrc = QPushButton()
         self.btn_vrc.clicked.connect(on_launch_vrchat)
 
+        self.btn_slimevr = QPushButton()
+        self.btn_slimevr.clicked.connect(on_launch_slimevr)
+
         self.btn_dash = QPushButton()
         self.btn_dash.clicked.connect(on_launch_dashboard)
 
@@ -105,7 +109,7 @@ class VrSessionTab(QWidget):
         self.btn_stop.setObjectName("Danger")
         self.btn_stop.clicked.connect(on_stop_overlays)
 
-        for b in (self.btn_start_all, self.btn_wayvr, self.btn_vrc, self.btn_dash, self.btn_stop):
+        for b in (self.btn_start_all, self.btn_wayvr, self.btn_vrc, self.btn_slimevr, self.btn_dash, self.btn_stop):
             a_layout.addWidget(b, 1)
         root.addWidget(self.actions_box)
 
@@ -120,6 +124,8 @@ class VrSessionTab(QWidget):
         self.chk_wayvr.setChecked(cfg.auto_start_wayvr)
         self.chk_osc = QCheckBox()
         self.chk_osc.setChecked(cfg.auto_start_osc)
+        self.chk_slimevr = QCheckBox()
+        self.chk_slimevr.setChecked(cfg.auto_start_slimevr)
         self.chk_game = QCheckBox()
         self.chk_game.setChecked(cfg.auto_launch_game)
 
@@ -131,13 +137,18 @@ class VrSessionTab(QWidget):
         comp_row.addWidget(self.ed_comp, 1)
         comp_row.addWidget(self.btn_browse)
 
+        self.ed_slimevr = QLineEdit(cfg.slimevr_cmd)
+
         self.lbl_game_cmd = QLabel()
         self.lbl_comp_cmd = QLabel()
+        self.lbl_slimevr_cmd = QLabel()
         form.addRow("", self.chk_wayvr)
         form.addRow("", self.chk_osc)
+        form.addRow("", self.chk_slimevr)
         form.addRow("", self.chk_game)
         form.addRow(self.lbl_game_cmd, self.ed_steam)
         form.addRow(self.lbl_comp_cmd, comp_row)
+        form.addRow(self.lbl_slimevr_cmd, self.ed_slimevr)
 
         btn_row = QHBoxLayout()
         self.btn_save = QPushButton()
@@ -182,6 +193,7 @@ class VrSessionTab(QWidget):
             "wivrn_dash": "vr.dash",
             "wayvr": "vr.wayvr",
             "vrchat": "vr.vrc",
+            "slimevr": "vr.slimevr",
             "companion": "vr.comp",
             "ext_osc": "vr.ext_osc",
         }
@@ -192,16 +204,20 @@ class VrSessionTab(QWidget):
         self.btn_start_all.setText(tr(lang, "vr.btn_start_all"))
         self.btn_wayvr.setText(tr(lang, "vr.btn_wayvr"))
         self.btn_vrc.setText(tr(lang, "vr.btn_vrc"))
+        self.btn_slimevr.setText(tr(lang, "vr.btn_slimevr"))
         self.btn_dash.setText(tr(lang, "vr.btn_dash"))
         self.btn_stop.setText(tr(lang, "vr.btn_stop"))
 
         self.cfg_box.setTitle(tr(lang, "vr.hook_group"))
         self.chk_wayvr.setText(tr(lang, "vr.auto_wayvr"))
         self.chk_osc.setText(tr(lang, "vr.auto_osc"))
+        self.chk_slimevr.setText(tr(lang, "vr.auto_slimevr"))
         self.chk_game.setText(tr(lang, "vr.auto_vrc"))
         self.lbl_game_cmd.setText(tr(lang, "vr.game_cmd"))
         self.lbl_comp_cmd.setText(tr(lang, "vr.comp_cmd"))
         self.ed_comp.setPlaceholderText(tr(lang, "vr.comp_ph"))
+        self.lbl_slimevr_cmd.setText(tr(lang, "vr.slimevr_cmd"))
+        self.ed_slimevr.setPlaceholderText(tr(lang, "vr.slimevr_ph"))
         self.btn_browse.setText(tr(lang, "vr.browse"))
         self.btn_save.setText(tr(lang, "vr.save_session"))
         self.btn_hook.setText(tr(lang, "vr.write_compact"))
@@ -221,9 +237,11 @@ class VrSessionTab(QWidget):
         cfg = self._get_config()
         cfg.auto_start_wayvr = self.chk_wayvr.isChecked()
         cfg.auto_start_osc = self.chk_osc.isChecked()
+        cfg.auto_start_slimevr = self.chk_slimevr.isChecked()
         cfg.auto_launch_game = self.chk_game.isChecked()
         cfg.steam_launch_cmd = self.ed_steam.text().strip() or "steam steam://launch/438100/VR"
         cfg.companion_cmd = self.ed_comp.text().strip()
+        cfg.slimevr_cmd = self.ed_slimevr.text().strip()
         self._on_save_config(cfg)
         self._on_log("[session] saved VR launch settings")
 
@@ -277,6 +295,7 @@ class VrSessionTab(QWidget):
             "wivrn_dash": (st.wivrn_dashboard_active, "vr.open", "vr.closed", "info", "muted"),
             "wayvr": (st.wayvr_active, "vr.running", "vr.stopped", "ok", "muted"),
             "vrchat": (st.vrchat_active, "vr.ingame", "vr.idle", "ok", "muted"),
+            "slimevr": (st.slimevr_active, "vr.running", "vr.stopped", "ok", "muted"),
             "companion": (st.companion_active, "vr.active", "vr.idle", "info", "muted"),
             "ext_osc": (st.external_osc_active, "vr.external", "vr.none", "warn", "muted"),
         }

@@ -356,12 +356,47 @@ def _check_steam_vr() -> CheckResult:
     )
 
 
+def _check_slimevr(cfg: AppConfig) -> CheckResult:
+    candidates = [
+        Path.home() / ".local" / "bin" / "slimevr",
+        Path("/usr/bin/slimevr"),
+        Path("/usr/bin/slimevr-server"),
+        Path("/opt/slimevr/slimevr"),
+    ]
+    found_bin = next((str(p) for p in candidates if p.is_file() and os.access(p, os.X_OK)), None) or shutil.which("slimevr")
+    has_flatpak = False
+    if not found_bin and shutil.which("flatpak"):
+        proc = subprocess.run(
+            ["flatpak", "info", "dev.slimevr.SlimeVR"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        has_flatpak = proc.returncode == 0
+    runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    ipc_active = (runtime_dir / "SlimeVRRpc").exists() or (runtime_dir / "SlimeVRInput").exists()
+    installed = bool(found_bin or has_flatpak or cfg.slimevr_cmd.strip())
+    return CheckResult(
+        check_id="slimevr",
+        title="SlimeVR FBT Server",
+        status="ok" if installed else "warn",
+        summary=(
+            f"Installed ({found_bin or ('Flatpak dev.slimevr.SlimeVR' if has_flatpak else cfg.slimevr_cmd)})"
+            + (" · SolarXR IPC live" if ipc_active else "")
+            if installed
+            else "Not installed (optional — select above if you use full-body trackers)"
+        ),
+        detail="WiVRn includes SolarXR driver support and connects automatically via SlimeVR IPC sockets.",
+    )
+
+
 def run_preflight_checks(cfg: AppConfig) -> list[CheckResult]:
     """Run all environment readiness checks cleanly across Intel/AMD CPUs and NVIDIA/AMD GPUs."""
     distro = detect_distro_id()
     return [
         _check_wivrn(distro),
         _check_wayvr(cfg),
+        _check_slimevr(cfg),
         _check_bluetooth(distro, cfg),
         _check_rapl(),
         _check_gpu_and_hmd(distro),

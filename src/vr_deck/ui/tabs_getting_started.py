@@ -27,6 +27,7 @@ from ..fork_builder import run_auto_setup
 from ..i18n import detect_language, tr
 from ..miband7_ble import scan_ble_hr_devices, test_hr_sensor_once
 from ..preflight import detect_gpu_vendor, run_preflight_checks
+from ..vr_session import stop_external_osc_units
 from .widgets import StatusPill
 
 
@@ -40,6 +41,7 @@ class _SetupWorker(QThread):
         do_wivrn: bool,
         do_wayvr: bool,
         do_vrcx: bool,
+        do_slimevr: bool,
         do_rapl: bool,
         do_hook: bool,
         parent: QWidget | None = None,
@@ -49,6 +51,7 @@ class _SetupWorker(QThread):
         self.do_wivrn = do_wivrn
         self.do_wayvr = do_wayvr
         self.do_vrcx = do_vrcx
+        self.do_slimevr = do_slimevr
         self.do_rapl = do_rapl
         self.do_hook = do_hook
         self.stop_ev = threading.Event()
@@ -60,6 +63,7 @@ class _SetupWorker(QThread):
                 do_wivrn=self.do_wivrn,
                 do_wayvr=self.do_wayvr,
                 do_vrcx=self.do_vrcx,
+                do_slimevr=self.do_slimevr,
                 do_rapl=self.do_rapl,
                 do_hook=self.do_hook,
                 log_cb=self.log_line.emit,
@@ -81,6 +85,7 @@ class _WizardBleScanThread(QThread):
 
 
 class _WizardTestThread(QThread):
+    progress = Signal(str)
     finished_test = Signal(bool, str)
 
     def __init__(self, source: str, mac: str, auth_key: str, parent: QWidget | None = None) -> None:
@@ -91,14 +96,23 @@ class _WizardTestThread(QThread):
 
     def run(self) -> None:
         try:
-            ok, msg = asyncio.run(test_hr_sensor_once(self.source, self.mac, self.auth_key, timeout_sec=14.0))
+            stop_external_osc_units()
+            ok, msg = asyncio.run(
+                test_hr_sensor_once(
+                    self.source,
+                    self.mac,
+                    self.auth_key,
+                    timeout_sec=25.0,
+                    progress_cb=self.progress.emit,
+                )
+            )
             self.finished_test.emit(ok, msg)
         except Exception as exc:
             self.finished_test.emit(False, str(exc))
 
 
 class GettingStartedTab(QWidget):
-    """Guided one-click auto-installer for WiVRn, WayVR, VRCX-0, BLE Watch/HR, and system checks."""
+    """Guided one-click auto-installer for WiVRn, WayVR, SlimeVR, VRCX-0, BLE Watch/HR, and system checks."""
 
     def __init__(
         self,
@@ -107,6 +121,7 @@ class GettingStartedTab(QWidget):
         on_action: Callable[[str], None],
         on_log: Callable[[str], None],
         on_sync_osc_ui: Callable[[], None],
+        on_pause_osc: Callable[[], None],
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -115,6 +130,7 @@ class GettingStartedTab(QWidget):
         self._on_action = on_action
         self._on_log = on_log
         self._on_sync_osc_ui = on_sync_osc_ui
+        self._on_pause_osc = on_pause_osc
 
         self._worker: _SetupWorker | None = None
         self._scan_thread: _WizardBleScanThread | None = None
@@ -199,6 +215,17 @@ class GettingStartedTab(QWidget):
             self.cmb_vrcx_mode.setCurrentIndex(v_idx)
         vrcx_row.addWidget(self.cmb_vrcx_mode, 1)
 
+        slime_row = QHBoxLayout()
+        self.cmb_slimevr_mode = QComboBox()
+        self.cmb_slimevr_mode.addItem("", "skip")
+        self.cmb_slimevr_mode.addItem("", "appimage")
+        self.cmb_slimevr_mode.addItem("", "flatpak")
+        self.cmb_slimevr_mode.addItem("", "aur")
+        s_idx = self.cmb_slimevr_mode.findData(cfg.slimevr_mode)
+        if s_idx >= 0:
+            self.cmb_slimevr_mode.setCurrentIndex(s_idx)
+        slime_row.addWidget(self.cmb_slimevr_mode, 1)
+
         self.chk_rapl = QCheckBox()
         self.chk_rapl.setChecked(True)
         self.chk_hook = QCheckBox()
@@ -207,9 +234,11 @@ class GettingStartedTab(QWidget):
         self.lbl_wivrn = QLabel()
         self.lbl_wayvr = QLabel()
         self.lbl_vrcx = QLabel()
+        self.lbl_slimevr = QLabel()
         s_form.addRow(self.lbl_wivrn, wivrn_row)
         s_form.addRow(self.lbl_wayvr, wayvr_row)
         s_form.addRow(self.lbl_vrcx, vrcx_row)
+        s_form.addRow(self.lbl_slimevr, slime_row)
         s_form.addRow("", self.chk_rapl)
         s_form.addRow("", self.chk_hook)
         root.addWidget(self.stack_box)
@@ -257,8 +286,18 @@ class GettingStartedTab(QWidget):
         mac_test_row.addWidget(self.ed_mac, 1)
         mac_test_row.addWidget(self.btn_test_hr)
 
+        auth_row = QHBoxLayout()
         self.ed_auth = QLineEdit(cfg.miband7_auth_key)
         self.ed_auth.setEchoMode(QLineEdit.EchoMode.Password)
+        self.btn_show_auth = QPushButton()
+        self.btn_show_auth.setCheckable(True)
+        self.btn_show_auth.toggled.connect(
+            lambda vis: self.ed_auth.setEchoMode(
+                QLineEdit.EchoMode.Normal if vis else QLineEdit.EchoMode.Password
+            )
+        )
+        auth_row.addWidget(self.ed_auth, 1)
+        auth_row.addWidget(self.btn_show_auth)
 
         self.ed_pulsoid = QLineEdit(cfg.pulsoid_token)
         self.ed_pulsoid.setEchoMode(QLineEdit.EchoMode.Password)
@@ -270,7 +309,7 @@ class GettingStartedTab(QWidget):
 
         hr_form.addRow(self.lbl_scan_row, scan_row)
         hr_form.addRow(self.lbl_mac_row, mac_test_row)
-        hr_form.addRow(self.lbl_auth_row, self.ed_auth)
+        hr_form.addRow(self.lbl_auth_row, auth_row)
         hr_form.addRow(self.lbl_tok_row, self.ed_pulsoid)
 
         self.lbl_hr_test_status = QLabel("")
@@ -336,6 +375,11 @@ class GettingStartedTab(QWidget):
         self.cmb_vrcx_mode.setItemText(0, tr(lang, "gs.vrcx_skip"))
         self.cmb_vrcx_mode.setItemText(1, tr(lang, "gs.vrcx_src"))
         self.cmb_vrcx_mode.setItemText(2, tr(lang, "gs.vrcx_appimage"))
+        self.lbl_slimevr.setText(tr(lang, "gs.slimevr_lbl"))
+        self.cmb_slimevr_mode.setItemText(0, tr(lang, "gs.slimevr_skip"))
+        self.cmb_slimevr_mode.setItemText(1, tr(lang, "gs.slimevr_appimage"))
+        self.cmb_slimevr_mode.setItemText(2, tr(lang, "gs.slimevr_flatpak"))
+        self.cmb_slimevr_mode.setItemText(3, tr(lang, "gs.slimevr_aur"))
         self.chk_rapl.setText(tr(lang, "gs.sys_rapl"))
         self.chk_hook.setText(tr(lang, "gs.sys_hook"))
 
@@ -346,6 +390,7 @@ class GettingStartedTab(QWidget):
         self.cmb_hr_type.setItemText(3, tr(lang, "gs.hr_pulsoid"))
         self.btn_scan_ble.setText(tr(lang, "gs.scan_btn"))
         self.btn_test_hr.setText(tr(lang, "gs.test_btn"))
+        self.btn_show_auth.setText(tr(lang, "osc.show"))
         self.ed_mac.setPlaceholderText(tr(lang, "gs.mac_ph"))
         self.ed_auth.setPlaceholderText(tr(lang, "gs.auth_ph"))
         self.ed_pulsoid.setPlaceholderText(tr(lang, "gs.pulsoid_ph"))
@@ -370,7 +415,7 @@ class GettingStartedTab(QWidget):
 
         for w in (self.lbl_scan_row, self.cmb_ble_found, self.btn_scan_ble, self.lbl_mac_row, self.ed_mac, self.btn_test_hr):
             w.setVisible(is_ble)
-        for w in (self.lbl_auth_row, self.ed_auth):
+        for w in (self.lbl_auth_row, self.ed_auth, self.btn_show_auth):
             w.setVisible(is_mb)
         for w in (self.lbl_tok_row, self.ed_pulsoid):
             w.setVisible(is_pulsoid)
@@ -385,6 +430,9 @@ class GettingStartedTab(QWidget):
         cfg.wivrn_build_mode = str(self.cmb_wivrn_mode.currentData())
         cfg.wayvr_build_mode = str(self.cmb_wayvr_mode.currentData())
         cfg.vrcx_mode = str(self.cmb_vrcx_mode.currentData())
+        cfg.slimevr_mode = str(self.cmb_slimevr_mode.currentData())
+        if cfg.slimevr_mode != "skip":
+            cfg.auto_start_slimevr = True
 
         src = str(self.cmb_hr_type.currentData())
         cfg.hr_source = src
@@ -436,24 +484,30 @@ class GettingStartedTab(QWidget):
     def _start_hr_test(self) -> None:
         if self._test_thread is not None and self._test_thread.isRunning():
             return
+        lang = self._lang()
         cfg = self._save_wizard_choices()
         src = cfg.hr_source
         mac = cfg.miband7_mac if src == "miband7" else cfg.ble_hr_mac
         if src == "miband7" and len(cfg.miband7_auth_key) != 32:
             self.lbl_hr_test_status.setStyleSheet("color: #fb7185;")
-            self.lbl_hr_test_status.setText("Need 32-char hex Auth Key first")
+            self.lbl_hr_test_status.setText(tr(lang, "gs.hr_test_need_key"))
             return
+        self._on_pause_osc()
         self.btn_test_hr.setEnabled(False)
-        self.btn_test_hr.setText(tr(self._lang(), "gs.testing"))
+        self.btn_test_hr.setText(tr(lang, "gs.testing"))
         self.lbl_hr_test_status.setStyleSheet("color: #94a3b8;")
-        self.lbl_hr_test_status.setText("Connecting (up to 14s)...")
+        self.lbl_hr_test_status.setText(tr(lang, "gs.hr_test_wait"))
         self._test_thread = _WizardTestThread(src, mac, cfg.miband7_auth_key, self)
+        self._test_thread.progress.connect(lambda m: self.lbl_hr_test_status.setText(m))
         self._test_thread.finished_test.connect(self._on_hr_test_done)
         self._test_thread.start()
 
     def _on_hr_test_done(self, ok: bool, msg: str) -> None:
+        lang = self._lang()
         self.btn_test_hr.setEnabled(True)
-        self.btn_test_hr.setText(tr(self._lang(), "gs.test_btn"))
+        self.btn_test_hr.setText(tr(lang, "gs.test_btn"))
+        if not ok and msg == "__TIMEOUT__":
+            msg = tr(lang, "gs.hr_test_timeout")
         self.lbl_hr_test_status.setStyleSheet("color: #34d399;" if ok else "color: #fb7185;")
         self.lbl_hr_test_status.setText(msg)
 
@@ -470,6 +524,7 @@ class GettingStartedTab(QWidget):
             do_wivrn=self.chk_do_wivrn.isChecked(),
             do_wayvr=self.chk_do_wayvr.isChecked(),
             do_vrcx=(cfg.vrcx_mode != "skip"),
+            do_slimevr=(cfg.slimevr_mode != "skip"),
             do_rapl=self.chk_rapl.isChecked(),
             do_hook=self.chk_hook.isChecked(),
             parent=self,

@@ -71,6 +71,14 @@ def render_compact_wivrn_session_sh(cfg: AppConfig) -> str:
         lines.append(
             f'C={_sh_path_expr(cfg.companion_cmd)}; [ -x "$C" ] && ! pgrep -f "$(basename "$C")" >/dev/null 2>&1 && nohup "$C" >/dev/null 2>&1 &'
         )
+    if cfg.auto_start_slimevr and cfg.slimevr_cmd.strip():
+        scmd = cfg.slimevr_cmd.strip()
+        if scmd.startswith("flatpak "):
+            lines.append(f'! pgrep -f "dev\\.slimevr\\.SlimeVR" >/dev/null 2>&1 && nohup {scmd} >/dev/null 2>&1 &')
+        else:
+            lines.append(
+                f'S={_sh_path_expr(scmd)}; [ -x "$S" ] && ! pgrep -f "slimevr" >/dev/null 2>&1 && nohup "$S" >/dev/null 2>&1 &'
+            )
     if cfg.auto_start_osc:
         lines.append(
             'if command -v vr-deck >/dev/null 2>&1; then u vr-deck-osc.service; u hr-osc-bridge.service; : >"$D/vr-deck-osc.log"; '
@@ -118,6 +126,7 @@ class VrStatus:
     wivrn_dashboard_active: bool = False
     wayvr_active: bool = False
     vrchat_active: bool = False
+    slimevr_active: bool = False
     companion_active: bool = False
     external_osc_active: bool = False
 
@@ -142,11 +151,13 @@ def probe_vr_status(cfg: AppConfig) -> VrStatus:
     if cfg.companion_cmd.strip():
         exe = Path(shlex.split(cfg.companion_cmd.strip())[0]).name
         companion_active = _pgrep_exact(exe, full=True)
+    slimevr_active = _pgrep_exact("slimevr", full=True) or (Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "SlimeVRRpc").exists()
     return VrStatus(
         wivrn_server_active=_pgrep_exact("wivrn-server"),
         wivrn_dashboard_active=_pgrep_exact("wivrn-dashboard"),
         wayvr_active=_systemd_user_active("wayvr-overlay.service") or _pgrep_exact("wayvr"),
         vrchat_active=_pgrep_exact("VRChat.exe", full=True) or _pgrep_exact("438100", full=True),
+        slimevr_active=slimevr_active,
         companion_active=companion_active,
         external_osc_active=(
             _systemd_user_active("vr-deck-osc.service") or _systemd_user_active("hr-osc-bridge.service")
@@ -258,6 +269,23 @@ def launch_vrchat(cfg: AppConfig) -> tuple[bool, str]:
     return True, f"Triggered: {cmd_str}"
 
 
+def launch_slimevr(cfg: AppConfig) -> tuple[bool, str]:
+    cmd_str = cfg.slimevr_cmd.strip()
+    if not cmd_str:
+        for cand in (Path.home() / ".local" / "bin" / "slimevr", Path("/usr/bin/slimevr"), Path("/opt/slimevr/slimevr")):
+            if cand.is_file() and os.access(cand, os.X_OK):
+                cmd_str = str(cand)
+                break
+        if not cmd_str and shutil.which("flatpak"):
+            if subprocess.run(["flatpak", "info", "dev.slimevr.SlimeVR"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0:
+                cmd_str = "flatpak run dev.slimevr.SlimeVR"
+    if not cmd_str:
+        return False, "SlimeVR not found. Install it in Getting Started."
+    parts = shlex.split(cmd_str)
+    subprocess.Popen(parts, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return True, f"Launched {cmd_str}"
+
+
 def run_wivrn_session_hook(cfg: AppConfig, vr_deck_exe: Optional[str] = None) -> int:
     """Invoked directly by WiVRn config.json or wivrn-session.sh on headset connect."""
     if cfg.auto_start_wayvr:
@@ -266,6 +294,9 @@ def run_wivrn_session_hook(cfg: AppConfig, vr_deck_exe: Optional[str] = None) ->
     if cfg.companion_cmd.strip():
         ok, msg = launch_companion(cfg)
         print(f"[session-hook] companion: {ok} - {msg}", flush=True)
+    if cfg.auto_start_slimevr:
+        ok, msg = launch_slimevr(cfg)
+        print(f"[session-hook] slimevr: {ok} - {msg}", flush=True)
     if cfg.auto_start_osc and not is_gui_running():
         ok, msg = start_external_osc_unit(vr_deck_exe)
         print(f"[session-hook] osc: {ok} - {msg}", flush=True)

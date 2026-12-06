@@ -59,14 +59,17 @@ class AppConfig:
 
     auto_start_wayvr: bool = True
     auto_start_osc: bool = True
+    auto_start_slimevr: bool = False
     auto_launch_game: bool = True
     steam_launch_cmd: str = "steam steam://launch/438100/VR"
     companion_cmd: str = ""
+    slimevr_cmd: str = ""
 
     wayvr_bin: str = "~/.local/bin/wayvr"
     wivrn_build_mode: str = "patched"  # patched | stock
     wayvr_build_mode: str = "patched"  # patched | stock
     vrcx_mode: str = "skip"  # skip | build_src | appimage
+    slimevr_mode: str = "skip"  # skip | appimage | flatpak | aur
 
     minimize_to_tray: bool = True
     start_minimized: bool = False
@@ -129,6 +132,13 @@ def load_config(path: Path = CONFIG_FILE) -> AppConfig:
             if candidate.is_file() and os.access(candidate, os.X_OK):
                 cfg.companion_cmd = str(candidate)
                 cfg.vrcx_mode = "appimage"
+                break
+
+    if not cfg.slimevr_cmd:
+        for candidate in (Path.home() / ".local" / "bin" / "slimevr", Path("/usr/bin/slimevr"), Path("/opt/slimevr/slimevr")):
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                cfg.slimevr_cmd = str(candidate)
+                cfg.slimevr_mode = "appimage"
                 break
 
     return cfg

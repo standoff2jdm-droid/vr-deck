@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import importlib.resources
+import json
 import os
+import platform
 import shutil
 import subprocess
 import threading
+import urllib.request
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -192,6 +195,7 @@ def install_wivrn(
             "-DWIVRN_USE_X264=ON",
             f"-DWIVRN_USE_NVENC={nvenc_flag}",
             "-DWIVRN_USE_VULKAN_ENCODE=ON",
+            "-DWIVRN_FEATURE_SOLARXR=ON",
             f"-DCMAKE_INSTALL_PREFIX={prefix}",
         ],
         repo_dir,
@@ -267,12 +271,107 @@ def install_vrcx0(
     return True, str(dest)
 
 
+def install_slimevr(
+    mode: str,
+    cfg: AppConfig,
+    log_cb: Callable[[str], None],
+    stop_ev: Optional[threading.Event] = None,
+) -> tuple[bool, str]:
+    """Install SlimeVR Server via official GitHub AppImage, Flatpak, or Arch AUR."""
+    if mode == "skip":
+        return True, "Skipped SlimeVR"
+
+    if mode == "flatpak":
+        if not shutil.which("flatpak"):
+            return False, "flatpak is not installed"
+        rc = _run_stream(
+            ["flatpak", "install", "-y", "flathub", "dev.slimevr.SlimeVR"],
+            None,
+            log_cb,
+            stop_ev,
+        )
+        if rc != 0:
+            return False, f"flatpak install failed (exit {rc})"
+        cfg.slimevr_cmd = "flatpak run dev.slimevr.SlimeVR"
+        return True, cfg.slimevr_cmd
+
+    if mode == "aur":
+        for helper in ("yay", "paru"):
+            if shutil.which(helper):
+                rc = _run_stream([helper, "-S", "--needed", "--noconfirm", "slimevr-bin"], None, log_cb, stop_ev)
+                if rc == 0:
+                    cfg.slimevr_cmd = shutil.which("slimevr") or "slimevr-bin"
+                    return True, cfg.slimevr_cmd
+                return False, f"{helper} install slimevr-bin failed (exit {rc})"
+        return False, "No AUR helper (yay/paru) found; choose AppImage or Flatpak instead."
+
+    arch = platform.machine().lower()
+    asset_name = "SlimeVR-aarch64.AppImage" if arch in ("aarch64", "arm64") else "SlimeVR-amd64.AppImage"
+    api_url = "https://api.github.com/repos/SlimeVR/SlimeVR-Server/releases/latest"
+    log_cb(f"[slimevr] checking latest release ({asset_name})...")
+    try:
+        req = urllib.request.Request(api_url, headers={"User-Agent": "vr-deck"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            release = json.load(resp)
+        dl_url = next(
+            (a["browser_download_url"] for a in release.get("assets", []) if a.get("name") == asset_name),
+            None,
+        )
+        if not dl_url:
+            return False, f"Asset {asset_name} not found in latest SlimeVR release"
+        dest = Path.home() / ".local" / "bin" / "slimevr"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name("slimevr.tmp")
+        log_cb(f"[slimevr] downloading {dl_url}...")
+        dl_req = urllib.request.Request(dl_url, headers={"User-Agent": "vr-deck"})
+        with urllib.request.urlopen(dl_req, timeout=120) as src, tmp.open("wb") as dst:
+            total = int(src.headers.get("Content-Length") or 0)
+            read_bytes = 0
+            last_pct = -1
+            while True:
+                if stop_ev is not None and stop_ev.is_set():
+                    tmp.unlink(missing_ok=True)
+                    return False, "Download cancelled"
+                chunk = src.read(262144)
+                if not chunk:
+                    break
+                dst.write(chunk)
+                read_bytes += len(chunk)
+                if total > 0:
+                    pct = int(read_bytes * 100 / total)
+                    if pct // 10 != last_pct // 10:
+                        last_pct = pct
+                        log_cb(f"[slimevr] downloaded {pct}% ({read_bytes // (1024 * 1024)} MB)")
+        os.chmod(tmp, 0o755)
+        tmp.replace(dest)
+
+        app_dir = Path.home() / ".local" / "share" / "applications"
+        app_dir.mkdir(parents=True, exist_ok=True)
+        desktop = app_dir / "slimevr.desktop"
+        desktop.write_text(
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=SlimeVR\n"
+            "Comment=SlimeVR Full-Body Tracking Server\n"
+            f"Exec={dest}\n"
+            "Terminal=false\n"
+            "Categories=Game;Utility;\n",
+            encoding="utf-8",
+        )
+        cfg.slimevr_cmd = str(dest)
+        log_cb(f"[slimevr] installed AppImage -> {dest}")
+        return True, str(dest)
+    except Exception as exc:
+        return False, f"SlimeVR download failed: {exc}"
+
+
 def run_auto_setup(
     cfg: AppConfig,
     *,
     do_wivrn: bool,
     do_wayvr: bool,
     do_vrcx: bool,
+    do_slimevr: bool = False,
     do_rapl: bool,
     do_hook: bool,
     log_cb: Callable[[str], None],
@@ -297,6 +396,11 @@ def run_auto_setup(
 
     if do_vrcx and cfg.vrcx_mode != "skip":
         ok, msg = install_vrcx0(cfg.vrcx_mode, cfg, log_cb, stop_ev)
+        if not ok:
+            return False, msg
+
+    if do_slimevr and cfg.slimevr_mode != "skip":
+        ok, msg = install_slimevr(cfg.slimevr_mode, cfg, log_cb, stop_ev)
         if not ok:
             return False, msg
 
