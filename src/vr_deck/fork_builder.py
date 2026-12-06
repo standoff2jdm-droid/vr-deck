@@ -123,7 +123,7 @@ def install_wayvr(
         log_cb(f"[wayvr] building patched local repo {repo_dir}...")
     else:
         repo_dir = Path.home() / ".local" / "src" / ("wayvr-patched" if mode == "patched" else "wayvr-stock")
-        if not _clone_or_update("https://github.com/wlx-team/wayvr.git", "main", repo_dir, log_cb, stop_ev):
+        if not _clone_or_update("https://github.com/wayvr-org/wayvr.git", "main", repo_dir, log_cb, stop_ev):
             return False, "Failed to clone WayVR upstream"
         if mode == "patched":
             patches = get_bundled_wayvr_patches()
