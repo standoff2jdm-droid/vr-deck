@@ -55,7 +55,7 @@ vr-deck
 ## Companion Repositories
 
 - **WayVR Fork (Patched):** [standoff2jdm-droid/wayvr](https://github.com/standoff2jdm-droid/wayvr) — OpenXR `watch_id` crash fix, foreground overlay input/pose freeze, and KDE `org.kde.keyboard` RU/US layout sync.
-- **WiVRn Fork (Patched):** [standoff2jdm-droid/wivrn](https://github.com/standoff2jdm-droid/wivrn) — fast single-pass NVENC preset defaults and parallel left/right eye compositor encoding.
+- **WiVRn Fork (Patched):** [standoff2jdm-droid/WiVRn](https://github.com/standoff2jdm-droid/WiVRn) — fast single-pass NVENC preset defaults and parallel left/right eye compositor encoding.
 - **BLE Mi Band 7 HR CLI:** [standoff2jdm-droid/miband7-ble-hr](https://github.com/standoff2jdm-droid/miband7-ble-hr) — standalone headless CLI bridge without Qt GUI dependencies.
 
 ---
