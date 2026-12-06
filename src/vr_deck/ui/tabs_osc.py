@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from ..config import AppConfig, normalize_hex_key
 from ..i18n import detect_language, tr
-from ..miband7_ble import scan_ble_hr_devices
+from miband7_ble_hr import scan_ble_hr_devices
 from ..osc_service import BridgeSnapshot
 from ..preflight import detect_gpu_vendor
 from .widgets import HeartRateChart, MetricCard

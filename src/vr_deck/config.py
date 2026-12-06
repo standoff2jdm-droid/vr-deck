@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from miband7_ble_hr import miband7_ble as _ble_mod, save_miband7_config
+
 
 def xdg_config_home() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
@@ -112,11 +114,14 @@ def load_config(path: Path = CONFIG_FILE) -> AppConfig:
                 pass
 
     if not cfg.miband7_auth_key or not cfg.miband7_mac:
-        legacy = _read_json(LEGACY_MIBAND7_FILE)
-        if not cfg.miband7_mac and legacy.get("mac"):
-            cfg.miband7_mac = str(legacy["mac"]).strip().upper()
-        if not cfg.miband7_auth_key and legacy.get("auth_key"):
-            cfg.miband7_auth_key = normalize_hex_key(str(legacy["auth_key"]))
+        for cand in (_ble_mod.CONFIG_FILE, LEGACY_MIBAND7_FILE):
+            legacy = _read_json(cand)
+            if not cfg.miband7_mac and legacy.get("mac"):
+                cfg.miband7_mac = str(legacy["mac"]).strip().upper()
+            if not cfg.miband7_auth_key and legacy.get("auth_key"):
+                cfg.miband7_auth_key = normalize_hex_key(str(legacy["auth_key"]))
+            if cfg.miband7_auth_key and cfg.miband7_mac:
+                break
 
     if not cfg.pulsoid_token and LEGACY_PULSOID_FILE.is_file():
         try:
@@ -153,12 +158,13 @@ def save_config(cfg: AppConfig, path: Path = CONFIG_FILE) -> None:
     tmp.replace(path)
 
     if cfg.miband7_auth_key:
-        LEGACY_HR_OSC_DIR.mkdir(parents=True, exist_ok=True)
-        os.chmod(LEGACY_HR_OSC_DIR, 0o700)
-        payload = {"auth_key": normalize_hex_key(cfg.miband7_auth_key)}
-        if cfg.miband7_mac:
-            payload["mac"] = cfg.miband7_mac.strip().upper()
-        mb_tmp = LEGACY_MIBAND7_FILE.with_suffix(".tmp")
-        mb_tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        os.chmod(mb_tmp, 0o600)
-        mb_tmp.replace(LEGACY_MIBAND7_FILE)
+        save_miband7_config(cfg.miband7_auth_key, cfg.miband7_mac or None)
+        if LEGACY_HR_OSC_DIR.exists():
+            os.chmod(LEGACY_HR_OSC_DIR, 0o700)
+            payload = {"auth_key": normalize_hex_key(cfg.miband7_auth_key)}
+            if cfg.miband7_mac:
+                payload["mac"] = cfg.miband7_mac.strip().upper()
+            mb_tmp = LEGACY_MIBAND7_FILE.with_suffix(".tmp")
+            mb_tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            os.chmod(mb_tmp, 0o600)
+            mb_tmp.replace(LEGACY_MIBAND7_FILE)

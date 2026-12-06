@@ -16,6 +16,9 @@ else
 fi
 
 "$VENV_DIR/bin/pip" install --upgrade pip >/dev/null
+if [[ -d "$REPO_DIR/../miband7-ble-hr" ]]; then
+    "$VENV_DIR/bin/pip" install -e "$REPO_DIR/../miband7-ble-hr"
+fi
 "$VENV_DIR/bin/pip" install -e "$REPO_DIR"
 
 mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_DIR"

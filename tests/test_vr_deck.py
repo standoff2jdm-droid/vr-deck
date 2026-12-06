@@ -9,7 +9,7 @@ import subprocess
 from vr_deck.config import AppConfig, load_config, save_config
 from vr_deck.fork_builder import get_bundled_wayvr_patches, get_bundled_wivrn_patches, install_slimevr
 from vr_deck.i18n import _STRINGS, tr
-from vr_deck.miband7_ble import (
+from miband7_ble_hr import (
     Huami2021Decoder,
     Huami2021Encoder,
     PPGHeartRateEstimator,

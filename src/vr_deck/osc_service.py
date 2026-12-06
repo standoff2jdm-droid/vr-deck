@@ -15,7 +15,7 @@ from typing import Callable, Optional
 from urllib.parse import parse_qs, urlparse
 
 from .config import AppConfig
-from .miband7_ble import GenericBLEHRMonitor, MiBand7BLEMonitor, parse_auth_key
+from miband7_ble_hr import GenericBLEHRMonitor, MiBand7BLEMonitor, parse_auth_key
 from .telemetry import SystemTelemetry, TelemetryCollector, format_vrchat_chatbox
 
 

@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 from ..config import AppConfig, normalize_hex_key
 from ..fork_builder import run_auto_setup
 from ..i18n import detect_language, tr
-from ..miband7_ble import scan_ble_hr_devices, test_hr_sensor_once
+from miband7_ble_hr import scan_ble_hr_devices, test_hr_sensor_once
 from ..preflight import CheckResult, detect_gpu_vendor, run_preflight_checks
 from ..vr_session import stop_external_osc_units
 from .widgets import StatusPill

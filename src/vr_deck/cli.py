@@ -8,7 +8,7 @@ import sys
 import threading
 
 from .config import load_config, save_config
-from .miband7_ble import parse_auth_key, scan_ble_hr_devices
+from miband7_ble_hr import parse_auth_key, scan_ble_hr_devices
 from .osc_service import OscBridgeEngine
 from .preflight import run_preflight_checks
 from .vr_session import run_wivrn_session_hook, write_compact_wivrn_session_sh
