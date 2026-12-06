@@ -32,6 +32,10 @@ def osc_log_path() -> Path:
     return state_dir() / "vr-deck-osc.log"
 
 
+def gui_log_path() -> Path:
+    return state_dir() / "vr-deck-gui.log"
+
+
 def gui_pid_path() -> Path:
     return state_dir() / "vr-deck-gui.pid"
 

@@ -1,6 +1,7 @@
 """Main application window with 4 clean tabs, live RU/EN toggle, and KDE system tray."""
 from __future__ import annotations
 
+import datetime as dt
 import importlib.resources
 import os
 import socket
@@ -31,6 +32,7 @@ from ..osc_service import BridgeSnapshot, OscBridgeEngine
 from ..preflight import apply_rapl_permission_fix
 from ..vr_session import (
     VrStatus,
+    gui_log_path,
     gui_pid_path,
     gui_socket_path,
     launch_companion,
@@ -166,6 +168,12 @@ class MainWindow(QMainWindow):
         self._win_visible = True
         self._last_snap = BridgeSnapshot()
         self._ipc_server: _IpcActivateServer | None = None
+        self._gui_log_file = gui_log_path()
+        try:
+            if self._gui_log_file.is_file() and self._gui_log_file.stat().st_size > 524288:
+                self._gui_log_file.write_text("", encoding="utf-8")
+        except OSError:
+            pass
 
         self.setWindowTitle(f"VR Deck v{__version__}")
         self.setWindowIcon(_load_app_icon())
@@ -309,6 +317,13 @@ class MainWindow(QMainWindow):
 
     def _append_log(self, category: str, msg: str) -> None:
         self.tab_logs.append_entry(category, msg)
+        if category in ("osc", "session"):
+            try:
+                ts = dt.datetime.now().strftime("%H:%M:%S")
+                with self._gui_log_file.open("a", encoding="utf-8") as fh:
+                    fh.write(f"[{ts}] [{category.upper()}] {msg}\n")
+            except OSError:
+                pass
 
     def _on_snapshot(self, snap: BridgeSnapshot) -> None:
         self._last_snap = snap
