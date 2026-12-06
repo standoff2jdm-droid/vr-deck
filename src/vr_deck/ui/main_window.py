@@ -524,9 +524,16 @@ def run_gui(minimized: bool = False, start_osc: bool = False) -> int:
     app.setStyleSheet(DARK_STYLESHEET)
     app.setQuitOnLastWindowClosed(False)
 
-    win = MainWindow(start_osc=start_osc)
+    cfg = load_config()
+    auto_osc = start_osc or (
+        cfg.onboarding_completed
+        and cfg.auto_start_osc
+        and cfg.hr_source != "none"
+        and not probe_vr_status(cfg).external_osc_active
+    )
+    win = MainWindow(start_osc=auto_osc)
     win.start_ipc_server()
-    if minimized or load_config().start_minimized:
+    if minimized or cfg.start_minimized:
         win.hide()
     else:
         win.show()
