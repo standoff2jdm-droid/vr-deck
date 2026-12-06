@@ -217,6 +217,24 @@ class OscBridgeEngine:
 
         threading.Thread(target=run, daemon=True, name="vr-deck-pulsoid").start()
 
+    def _on_hr_bpm(self, source: str, bpm: int) -> None:
+        with self._lock:
+            was_active = (
+                self._hr_state["bpm"] > 0
+                and self._hr_state.get("status") == "ok"
+                and (time.time() - self._hr_state["ts"]) < 10.0
+            )
+            self._hr_state.update(bpm=bpm, ts=time.time(), status="ok")
+        if not was_active:
+            self._log(f"[{source}] live HR active: {bpm} BPM")
+
+    def _on_hr_status(self, source: str, status: str) -> None:
+        with self._lock:
+            prev = self._hr_state.get("status")
+            self._hr_state["status"] = status
+        if status and status != prev and status not in {"scanning", "connecting", "authenticating", "disconnected", "ok"}:
+            self._log(f"[{source}] status: {status}")
+
     def _start_miband7_source(self, mac: str, auth_key_hex: str) -> None:
         try:
             key_bytes = parse_auth_key(auth_key_hex)
@@ -228,11 +246,11 @@ class OscBridgeEngine:
         monitor = MiBand7BLEMonitor(
             resolved_mac,
             key_bytes,
-            lambda bpm: self._hr_state.update(bpm=bpm, ts=time.time(), status="ok"),
+            lambda bpm: self._on_hr_bpm("miband7", bpm),
             debug=self._ble_debug,
             log_fn=self._log,
             stop_event=self._stop_ev,
-            status_cb=lambda st: self._hr_state.update(status=st),
+            status_cb=lambda st: self._on_hr_status("miband7", st),
         )
         threading.Thread(
             target=lambda: asyncio.run(monitor.run_forever()),
@@ -245,10 +263,10 @@ class OscBridgeEngine:
         resolved_mac = mac.strip().upper() or None
         monitor = GenericBLEHRMonitor(
             resolved_mac,
-            lambda bpm: self._hr_state.update(bpm=bpm, ts=time.time(), status="ok"),
+            lambda bpm: self._on_hr_bpm("ble-hr", bpm),
             log_fn=self._log,
             stop_event=self._stop_ev,
-            status_cb=lambda st: self._hr_state.update(status=st),
+            status_cb=lambda st: self._on_hr_status("ble-hr", st),
         )
         threading.Thread(
             target=lambda: asyncio.run(monitor.run_forever()),

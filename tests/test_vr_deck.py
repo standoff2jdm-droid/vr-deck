@@ -19,7 +19,7 @@ from miband7_ble_hr import (
     parse_hr_measurement,
     parse_services_list,
 )
-from vr_deck.osc_service import encode_osc_message
+from vr_deck.osc_service import OscBridgeEngine, encode_osc_message
 from vr_deck.preflight import run_preflight_checks
 from vr_deck.telemetry import GPUMonitor, SystemTelemetry, format_vrchat_chatbox
 from vr_deck.vr_session import IncrementalFileTailer, VrStatus, probe_vr_status, render_compact_wivrn_session_sh
@@ -33,6 +33,15 @@ def test_encode_osc_message_padding_and_types():
 
     pkt_bool = encode_osc_message("/avatar/parameters/isHRConnected", True)
     assert pkt_bool.endswith(b",T\x00\x00")
+
+    logs: list[str] = []
+    eng = OscBridgeEngine(AppConfig(), on_log=logs.append)
+    eng._on_hr_status("miband7", "off-wrist")
+    eng._on_hr_status("miband7", "off-wrist")
+    eng._on_hr_status("miband7", "ok")
+    eng._on_hr_bpm("miband7", 72)
+    eng._on_hr_bpm("miband7", 74)
+    assert logs == ["[miband7] status: off-wrist", "[miband7] live HR active: 72 BPM"]
 
 
 def test_chatbox_standard_and_compact():
