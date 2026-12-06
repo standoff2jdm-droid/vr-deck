@@ -366,13 +366,17 @@ def _check_slimevr(cfg: AppConfig) -> CheckResult:
     found_bin = next((str(p) for p in candidates if p.is_file() and os.access(p, os.X_OK)), None) or shutil.which("slimevr")
     has_flatpak = False
     if not found_bin and shutil.which("flatpak"):
-        proc = subprocess.run(
-            ["flatpak", "info", "dev.slimevr.SlimeVR"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-        has_flatpak = proc.returncode == 0
+        try:
+            proc = subprocess.run(
+                ["flatpak", "info", "dev.slimevr.SlimeVR"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+                check=False,
+            )
+            has_flatpak = proc.returncode == 0
+        except Exception:
+            has_flatpak = False
     runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
     ipc_active = (runtime_dir / "SlimeVRRpc").exists() or (runtime_dir / "SlimeVRInput").exists()
     installed = bool(found_bin or has_flatpak or cfg.slimevr_cmd.strip())

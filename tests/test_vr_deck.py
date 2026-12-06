@@ -212,5 +212,6 @@ def test_gui_main_window_bilingual_smoke(monkeypatch, tmp_path):
         win.cmb_lang.setCurrentIndex(1)  # EN
         assert win.tabs.tabText(0) == "Getting Started"
     win.force_quit()
+    win.deleteLater()
     app.processEvents()
     os.environ.pop("QT_QPA_PLATFORM", None)

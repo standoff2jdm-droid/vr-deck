@@ -36,8 +36,17 @@ class _JournalTailThread(QThread):
 
     def stop(self) -> None:
         self._stop = True
-        if self._proc is not None and self._proc.poll() is None:
-            self._proc.terminate()
+        proc = self._proc
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
 
     def run(self) -> None:
         cmd = [
@@ -157,7 +166,13 @@ class LogsTab(QWidget):
         self._flush_timer.stop()
         self._filter_timer.stop()
         self._journal_thread.stop()
-        self._journal_thread.wait(1500)
+        if not self._journal_thread.wait(1500):
+            if self._journal_thread._proc is not None:
+                try:
+                    self._journal_thread._proc.kill()
+                except OSError:
+                    pass
+            self._journal_thread.wait(1500)
 
     def poll_files(self) -> None:
         for line in self._wayvr_tailer.poll():

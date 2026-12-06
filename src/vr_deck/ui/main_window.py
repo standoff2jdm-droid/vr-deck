@@ -258,6 +258,7 @@ class MainWindow(QMainWindow):
         self._retranslate_all()
 
         self._status_poller = _StatusPoller(self._get_cfg, lambda: self._win_visible, self)
+        self._status_poller.setObjectName("StatusPoller")
         self._status_poller.status_ready.connect(self._on_status_ready)
         self._status_poller.start()
 
@@ -497,10 +498,10 @@ class MainWindow(QMainWindow):
         self._quitting = True
         self._log_poll_timer.stop()
         self._status_poller.stop()
-        self._status_poller.wait(1000)
+        self._status_poller.wait(3000)
         if self._ipc_server is not None:
             self._ipc_server.stop()
-            self._ipc_server.wait(1000)
+            self._ipc_server.wait(1500)
         self.tab_started.shutdown()
         if self._osc.is_running:
             self._osc.stop()

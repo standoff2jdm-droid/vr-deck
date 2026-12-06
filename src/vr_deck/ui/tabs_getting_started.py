@@ -154,8 +154,13 @@ class GettingStartedTab(QWidget):
         self._test_thread: _WizardTestThread | None = None
         self._preflight_thread: _PreflightWorker | None = None
         self._preflight_pending = False
+        self._shutting_down = False
         self._last_results: list[CheckResult] = []
         self._gpu_vendor = ""
+        self._init_check_timer = QTimer(self)
+        self._init_check_timer.setSingleShot(True)
+        self._init_check_timer.setInterval(50)
+        self._init_check_timer.timeout.connect(self.refresh_checks)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 10, 10, 10)
@@ -375,7 +380,7 @@ class GettingStartedTab(QWidget):
 
         self.retranslate(detect_language(cfg.language))
         self._update_hr_visibility()
-        QTimer.singleShot(50, self.refresh_checks)
+        self._init_check_timer.start()
 
     def _lang(self) -> str:
         return detect_language(self._get_config().language)
@@ -578,19 +583,25 @@ class GettingStartedTab(QWidget):
         self.refresh_checks()
 
     def shutdown(self) -> None:
+        self._shutting_down = True
+        self._preflight_pending = False
+        self._init_check_timer.stop()
         if self._worker is not None and self._worker.isRunning():
             self._worker.stop_ev.set()
         for t in (self._preflight_thread, self._scan_thread, self._test_thread, self._worker):
             if t is not None and t.isRunning():
-                t.wait(800)
+                t.wait(5000)
 
     def refresh_checks(self) -> None:
+        if self._shutting_down:
+            return
         if self._preflight_thread is not None and self._preflight_thread.isRunning():
             self._preflight_pending = True
             return
         self._preflight_pending = False
         self.btn_refresh.setEnabled(False)
         self._preflight_thread = _PreflightWorker(self._get_config(), self._gpu_vendor, self)
+        self._preflight_thread.setObjectName("PreflightWorker")
         self._preflight_thread.results_ready.connect(self._on_checks_ready)
         self._preflight_thread.start()
 
