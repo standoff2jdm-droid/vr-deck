@@ -215,3 +215,31 @@ def test_gui_main_window_bilingual_smoke(monkeypatch, tmp_path):
     win.deleteLater()
     app.processEvents()
     os.environ.pop("QT_QPA_PLATFORM", None)
+
+
+def test_rssi_monitor_dialog_smoke(monkeypatch):
+    import time
+    from PySide6.QtWidgets import QApplication
+    from miband7_ble_hr import RssiSample
+    from vr_deck.ui.rssi_window import RssiMonitorDialog
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    dlg = RssiMonitorDialog(initial_mac="", lang="ru", auto_start=False)
+    dlg._on_sample(
+        RssiSample(
+            mac="11:22:33:44:55:66",
+            name="TestBand",
+            rssi=-62,
+            ts=time.monotonic(),
+            dt_ms=98.5,
+            connected=False,
+        )
+    )
+    assert dlg.lbl_dbm.text() == "-62 dBm"
+    assert len(dlg.chart._samples) == 1
+    assert dlg.chart._samples[-1] == -62
+    dlg.shutdown()
+    dlg.deleteLater()
+    app.processEvents()
+    os.environ.pop("QT_QPA_PLATFORM", None)

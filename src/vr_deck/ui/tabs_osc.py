@@ -26,6 +26,7 @@ from ..i18n import detect_language, tr
 from miband7_ble_hr import scan_ble_hr_devices
 from ..osc_service import BridgeSnapshot
 from ..preflight import detect_gpu_vendor
+from .rssi_window import RssiMonitorDialog
 from .widgets import HeartRateChart, MetricCard
 
 
@@ -183,8 +184,11 @@ class OscTelemetryTab(QWidget):
         self.cmb_scan.currentIndexChanged.connect(self._on_scan_selected)
         self.btn_scan = QPushButton()
         self.btn_scan.clicked.connect(self._start_ble_scan)
+        self.btn_rssi = QPushButton()
+        self.btn_rssi.clicked.connect(self._open_rssi_dialog)
         scan_row.addWidget(self.cmb_scan, 1)
         scan_row.addWidget(self.btn_scan)
+        scan_row.addWidget(self.btn_rssi)
 
         self.ed_mac = QLineEdit(cfg.miband7_mac or cfg.ble_hr_mac)
         self.ed_mac.setPlaceholderText("AA:BB:CC:DD:EE:FF")
@@ -268,6 +272,7 @@ class OscTelemetryTab(QWidget):
         self.lbl_auth.setText(tr(lang, "osc.auth_lbl"))
         self.lbl_tok.setText(tr(lang, "osc.tok_lbl"))
         self.btn_scan.setText(tr(lang, "gs.scan_btn"))
+        self.btn_rssi.setText(tr(lang, "osc.rssi_btn"))
         self.btn_eye.setText(tr(lang, "osc.show"))
         self.btn_save.setText(tr(lang, "osc.save_osc"))
         self.update_snapshot(self._last_snap)
@@ -306,6 +311,13 @@ class OscTelemetryTab(QWidget):
     def _save_all(self) -> None:
         self._on_save_config(self._collect_config())
         self._on_log("[osc] saved HR & OSC configuration")
+
+    def _open_rssi_dialog(self) -> None:
+        lang = detect_language(self._get_config().language)
+        mac = self.ed_mac.text().strip().upper()
+        dlg = RssiMonitorDialog(initial_mac=mac, lang=lang, parent=self, auto_start=True)
+        dlg.exec()
+        dlg.shutdown()
 
     def _start_ble_scan(self) -> None:
         if self._scan_thread is not None and self._scan_thread.isRunning():

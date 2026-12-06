@@ -109,9 +109,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--minimized", action="store_true", help="Start minimized to system tray")
     ap.add_argument("--start-osc", action="store_true", help="Start OSC engine immediately on GUI launch")
     ap.add_argument("--osc-only", action="store_true", help="Run headless OSC + telemetry bridge without GUI")
+    ap.add_argument("--rssi", nargs="?", const="", default=None, metavar="MAC", help="Open real-time BLE RSSI signal strength meter window")
     _add_osc_args(ap)
     args = ap.parse_args(argv)
 
+    if args.rssi is not None:
+        from .ui import run_rssi_gui
+
+        return run_rssi_gui(mac=args.rssi)
     if args.osc_only or args.scan or args.save_miband7:
         return _run_osc_headless(args)
 
