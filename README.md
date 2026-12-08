@@ -50,6 +50,23 @@ vr-deck
 
 *(On Arch Linux with `pyside6`, `install.sh` reuses system Qt 6 automatically via `--system-site-packages`.)*
 
+### System Build Dependencies (Patched WiVRn & WayVR)
+
+Before running the **Getting Started** source build on **Arch Linux** (the installer also auto-detects missing packages and prints the exact command):
+
+```bash
+sudo pacman -S --needed base-devel git cmake ninja pkgconf \
+  vulkan-headers vulkan-icd-loader glslang shaderc glib2-devel gettext \
+  openssl boost boost-libs ffmpeg libdrm libva x264 avahi eigen \
+  nlohmann-json cli11 libnotify librsvg libarchive libpng libpipewire \
+  systemd-libs hidapi libusb libxcb libx11 libxext libxrandr wayland \
+  libglvnd qt6-base qt6-declarative extra-cmake-modules kirigami \
+  kirigami-addons ki18n kcoreaddons qqc2-desktop-style kiconthemes qcoro \
+  clang libxkbcommon libxkbcommon-x11 openxr dav1d alsa-lib fontconfig libinput
+```
+
+*(For WayVR also install `rust` or `rustup` if `cargo` is not installed yet.)*
+
 ---
 
 ## Companion Repositories

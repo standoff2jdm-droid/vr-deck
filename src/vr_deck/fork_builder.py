@@ -13,8 +13,153 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .config import AppConfig
-from .preflight import apply_rapl_permission_fix, detect_distro_id, detect_gpu_vendor
+from .preflight import _pkg_hint, apply_rapl_permission_fix, detect_distro_id, detect_gpu_vendor
 from .vr_session import write_compact_wivrn_session_sh
+
+# (check_kind, probe_key, arch_pkg, debian_pkg)
+_WIVRN_BUILD_DEPS: tuple[tuple[str, str, str, str], ...] = (
+    ("tool", "git", "git", "git"),
+    ("tool", "cmake", "cmake", "cmake"),
+    ("tool", "ninja", "ninja", "ninja-build"),
+    ("tool", "pkg-config", "pkgconf", "pkg-config"),
+    ("tool", "glslangValidator", "glslang", "glslang-tools"),
+    ("tool", "gdbus-codegen", "glib2-devel", "libglib2.0-dev-bin"),
+    ("tool", "msgfmt", "gettext", "gettext"),
+    ("path", "/usr/include/vulkan/vulkan.h", "vulkan-headers", "libvulkan-dev"),
+    ("pc", "vulkan", "vulkan-icd-loader", "libvulkan-dev"),
+    ("pc", "openssl", "openssl", "libssl-dev"),
+    ("pc", "libavcodec", "ffmpeg", "libavcodec-dev"),
+    ("pc", "libdrm", "libdrm", "libdrm-dev"),
+    ("pc", "x264", "x264", "libx264-dev"),
+    ("pc", "avahi-client", "avahi", "libavahi-client-dev"),
+    ("pc", "avahi-glib", "avahi", "libavahi-glib-dev"),
+    ("pc", "libnotify", "libnotify", "libnotify-dev"),
+    ("pc", "librsvg-2.0", "librsvg", "librsvg2-dev"),
+    ("pc", "libarchive", "libarchive", "libarchive-dev"),
+    ("pc", "libpng", "libpng", "libpng-dev"),
+    ("pc", "libpipewire-0.3", "libpipewire", "libpipewire-0.3-dev"),
+    ("pc", "libsystemd", "systemd-libs", "libsystemd-dev"),
+    ("pc", "hidapi-libusb", "hidapi", "libhidapi-dev"),
+    ("pc", "libusb-1.0", "libusb", "libusb-1.0-0-dev"),
+    ("pc", "libva", "libva", "libva-dev"),
+    ("pc", "xcb-randr", "libxcb", "libxcb-randr0-dev"),
+    ("pc", "x11-xcb", "libx11", "libx11-xcb-dev"),
+    ("pc", "egl", "libglvnd", "libegl-dev"),
+    ("path", "/usr/include/boost/version.hpp", "boost", "libboost-all-dev"),
+    ("path", "/usr/include/eigen3/Eigen/Core", "eigen", "libeigen3-dev"),
+    ("path", "/usr/include/nlohmann/json.hpp", "nlohmann-json", "nlohmann-json3-dev"),
+    ("path", "/usr/include/CLI/CLI.hpp", "cli11", "libcli11-dev"),
+    ("cmake", "ECM", "extra-cmake-modules", "extra-cmake-modules"),
+    ("cmake", "QCoro6", "qcoro", "qcoro-qt6-dev"),
+    ("cmake", "KF6Kirigami", "kirigami", "libkirigami-dev"),
+    ("cmake", "KF6I18n", "ki18n", "libkf6i18n-dev"),
+    ("cmake", "KF6CoreAddons", "kcoreaddons", "libkf6coreaddons-dev"),
+    ("cmake", "KF6QQC2DesktopStyle", "qqc2-desktop-style", "libkf6qqc2desktopstyle-dev"),
+    ("cmake", "KF6IconThemes", "kiconthemes", "libkf6iconthemes-dev"),
+    ("cmake", "Qt6Core", "qt6-base", "qt6-base-dev"),
+    ("cmake", "Qt6QuickControls2", "qt6-declarative", "qt6-declarative-dev"),
+    ("qml", "org/kde/kirigamiaddons/formcard/qmldir", "kirigami-addons", "qml6-module-org-kde-kirigamiaddons-formcard"),
+)
+
+_WAYVR_BUILD_DEPS: tuple[tuple[str, str, str, str], ...] = (
+    ("tool", "git", "git", "git"),
+    ("tool", "cargo", "rust", "cargo"),
+    ("tool", "clang", "clang", "clang"),
+    ("tool", "cmake", "cmake", "cmake"),
+    ("tool", "pkg-config", "pkgconf", "pkg-config"),
+    ("tool", "glslc", "shaderc", "glslc"),
+    ("path", "/usr/include/vulkan/vulkan.h", "vulkan-headers", "libvulkan-dev"),
+    ("pc", "xkbcommon", "libxkbcommon", "libxkbcommon-dev"),
+    ("pc", "xkbcommon-x11", "libxkbcommon-x11", "libxkbcommon-x11-dev"),
+    ("pc", "libpipewire-0.3", "libpipewire", "libpipewire-0.3-dev"),
+    ("pc", "dbus-1", "dbus", "libdbus-1-dev"),
+    ("pc", "openxr", "openxr", "libopenxr-dev"),
+    ("pc", "dav1d", "dav1d", "libdav1d-dev"),
+    ("pc", "alsa", "alsa-lib", "libasound2-dev"),
+    ("pc", "fontconfig", "fontconfig", "libfontconfig-dev"),
+    ("pc", "libinput", "libinput", "libinput-dev"),
+    ("pc", "libudev", "systemd-libs", "libudev-dev"),
+    ("pc", "xrandr", "libxrandr", "libxrandr-dev"),
+    ("pc", "xcb", "libxcb", "libxcb-glx0-dev"),
+    ("pc", "x11", "libx11", "libx11-dev"),
+    ("pc", "xext", "libxext", "libxext-dev"),
+    ("pc", "wayland-client", "wayland", "libwayland-dev"),
+    ("pc", "egl", "libglvnd", "libegl-dev"),
+)
+
+
+def _pkg_config_exists(mod: str) -> bool:
+    if not shutil.which("pkg-config"):
+        return False
+    proc = subprocess.run(["pkg-config", "--exists", mod], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    return proc.returncode == 0
+
+
+def _cmake_pkg_present(name: str) -> bool:
+    roots = (
+        "/usr/lib/cmake",
+        "/usr/lib64/cmake",
+        "/usr/share/cmake",
+        "/usr/share",
+        "/usr/lib/x86_64-linux-gnu/cmake",
+        "/usr/lib/aarch64-linux-gnu/cmake",
+    )
+    return any(Path(r, name).exists() for r in roots)
+
+
+def _qml_mod_present(rel_path: str) -> bool:
+    roots = (
+        "/usr/lib/qt6/qml",
+        "/usr/lib64/qt6/qml",
+        "/usr/lib/x86_64-linux-gnu/qt6/qml",
+        "/usr/lib/aarch64-linux-gnu/qt6/qml",
+    )
+    return any(Path(r, rel_path).exists() for r in roots)
+
+
+def _dep_present(kind: str, key: str) -> bool:
+    if kind == "tool":
+        return shutil.which(key) is not None
+    if kind == "path":
+        return Path(key).exists()
+    if kind == "pc":
+        return _pkg_config_exists(key)
+    if kind == "cmake":
+        return _cmake_pkg_present(key)
+    if kind == "qml":
+        return _qml_mod_present(key)
+    return True
+
+
+def find_missing_build_deps(components: str | tuple[str, ...], distro: Optional[str] = None) -> tuple[list[str], str]:
+    """Return (missing_packages, install_command_hint) for 'wivrn', 'wayvr', or both."""
+    dist = distro or detect_distro_id()
+    if dist not in ("arch", "debian") or os.environ.get("CMAKE_PREFIX_PATH"):
+        return [], ""
+    names = (components,) if isinstance(components, str) else components
+    pkg_idx = 2 if dist == "arch" else 3
+    missing: list[str] = []
+    for name in names:
+        table = _WIVRN_BUILD_DEPS if name == "wivrn" else (_WAYVR_BUILD_DEPS if name == "wayvr" else ())
+        for kind, key, arch_pkg, deb_pkg in table:
+            if not _dep_present(kind, key):
+                pkg = arch_pkg if pkg_idx == 2 else deb_pkg
+                if pkg not in missing:
+                    missing.append(pkg)
+    if not missing:
+        return [], ""
+    joined = " ".join(missing)
+    return missing, _pkg_hint(dist, joined, joined, joined)
+
+
+def _require_build_deps(components: tuple[str, ...], log_cb: Callable[[str], None]) -> tuple[bool, str]:
+    missing, hint = find_missing_build_deps(components)
+    if not missing:
+        return True, ""
+    label = "+".join(components)
+    log_cb(f"[deps] missing {label} build packages: {', '.join(missing)}")
+    log_cb(f"[deps] install command: {hint}")
+    return False, f"Missing build packages ({', '.join(missing)}). Run:\n{hint}"
 
 
 def get_bundled_patches(component: str) -> list[Path]:
@@ -113,6 +258,9 @@ def install_wayvr(
     stop_ev: Optional[threading.Event] = None,
 ) -> tuple[bool, str]:
     """Install WayVR: 'patched' (local ~/.local/src/wayvr or upstream + patches) or 'stock'."""
+    ok_deps, msg_deps = _require_build_deps(("wayvr",), log_cb)
+    if not ok_deps:
+        return False, msg_deps
     for tool in ("git", "cargo"):
         if not shutil.which(tool):
             return False, f"Missing build tool: {tool}"
@@ -160,6 +308,9 @@ def install_wivrn(
             return (rc == 0), "Installed stock WiVRn via yay" if rc == 0 else "yay failed"
         return False, "Install wivrn-server & wivrn-dashboard via your distro package manager or switch to Patched build."
 
+    ok_deps, msg_deps = _require_build_deps(("wivrn",), log_cb)
+    if not ok_deps:
+        return False, msg_deps
     for tool in ("git", "cmake", "ninja"):
         if not shutil.which(tool):
             return False, f"Missing build tool: {tool}"
@@ -177,6 +328,9 @@ def install_wivrn(
     gpu_vendor = detect_gpu_vendor()
     nvenc_flag = "ON" if gpu_vendor in ("nvidia", "unknown") else "OFF"
     build_dir = repo_dir / "build"
+    if (build_dir / "CMakeCache.txt").exists() and not (build_dir / "build.ninja").exists():
+        (build_dir / "CMakeCache.txt").unlink(missing_ok=True)
+        shutil.rmtree(build_dir / "CMakeFiles", ignore_errors=True)
     prefix = Path.home() / ".local"
     rc = _run_stream(
         [
@@ -378,6 +532,16 @@ def run_auto_setup(
     stop_ev: Optional[threading.Event] = None,
 ) -> tuple[bool, str]:
     """Execute the Getting Started one-click setup plan cleanly in sequence."""
+    needed_builds: list[str] = []
+    if do_wivrn and cfg.wivrn_build_mode == "patched":
+        needed_builds.append("wivrn")
+    if do_wayvr:
+        needed_builds.append("wayvr")
+    if needed_builds:
+        ok_deps, msg_deps = _require_build_deps(tuple(needed_builds), log_cb)
+        if not ok_deps:
+            return False, msg_deps
+
     if do_rapl:
         ok, msg = apply_rapl_permission_fix()
         log_cb(f"[rapl] {msg}")

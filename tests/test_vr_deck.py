@@ -7,7 +7,13 @@ import struct
 import subprocess
 
 from vr_deck.config import AppConfig, load_config, save_config
-from vr_deck.fork_builder import get_bundled_wayvr_patches, get_bundled_wivrn_patches, install_slimevr
+from vr_deck.fork_builder import (
+    find_missing_build_deps,
+    get_bundled_wayvr_patches,
+    get_bundled_wivrn_patches,
+    install_slimevr,
+    install_wivrn,
+)
 from vr_deck.i18n import _STRINGS, tr
 from miband7_ble_hr import (
     Huami2021Decoder,
@@ -181,6 +187,30 @@ def test_bundled_patches_preflight_and_compact_script(tmp_path):
     sh_path = tmp_path / "wivrn-session.sh"
     sh_path.write_text(script, encoding="utf-8")
     assert subprocess.run(["sh", "-n", str(sh_path)], check=False).returncode == 0
+
+
+def test_build_deps_precheck_detects_missing_vulkan_headers(monkeypatch):
+    import vr_deck.fork_builder as fb
+
+    missing_real, hint_real = find_missing_build_deps(("wivrn", "wayvr"), distro="arch")
+    assert missing_real == []
+    assert hint_real == ""
+
+    monkeypatch.setattr(fb, "detect_distro_id", lambda: "arch")
+    monkeypatch.setattr(
+        fb,
+        "_dep_present",
+        lambda kind, key: not (kind == "path" and key == "/usr/include/vulkan/vulkan.h"),
+    )
+    missing, hint = find_missing_build_deps("wivrn")
+    assert missing == ["vulkan-headers"]
+    assert hint == "sudo pacman -S --needed vulkan-headers"
+
+    logs: list[str] = []
+    ok, msg = install_wivrn("patched", logs.append)
+    assert ok is False
+    assert "vulkan-headers" in msg
+    assert any("sudo pacman -S --needed vulkan-headers" in ln for ln in logs)
 
 
 def test_tailer_and_proc_probe(tmp_path):
