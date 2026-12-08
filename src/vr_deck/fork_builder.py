@@ -74,6 +74,7 @@ _WAYVR_BUILD_DEPS: tuple[tuple[str, str, str, str], ...] = (
     ("pc", "libpipewire-0.3", "libpipewire", "libpipewire-0.3-dev"),
     ("pc", "dbus-1", "dbus", "libdbus-1-dev"),
     ("pc", "openxr", "openxr", "libopenxr-dev"),
+    ("pc", "openvr", "openvr", "libopenvr-dev"),
     ("pc", "dav1d", "dav1d", "libdav1d-dev"),
     ("pc", "alsa", "alsa-lib", "libasound2-dev"),
     ("pc", "fontconfig", "fontconfig", "libfontconfig-dev"),
@@ -209,6 +210,9 @@ def _run_stream(
     env = dict(os.environ)
     env.setdefault("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    env.setdefault("CMAKE_POLICY_VERSION_MINIMUM", "3.5")
+    if Path("/usr/lib/libshaderc_combined.a").exists() or Path("/usr/lib/libshaderc_shared.so").exists():
+        env.setdefault("SHADERC_LIB_DIR", "/usr/lib")
     proc = subprocess.Popen(
         cmd,
         cwd=str(cwd) if cwd else None,

@@ -62,7 +62,7 @@ sudo pacman -S --needed base-devel git cmake ninja pkgconf \
   systemd-libs hidapi libusb libxcb libx11 libxext libxrandr wayland \
   libglvnd qt6-base qt6-declarative extra-cmake-modules kirigami \
   kirigami-addons ki18n kcoreaddons qqc2-desktop-style kiconthemes qcoro \
-  clang libxkbcommon libxkbcommon-x11 openxr dav1d alsa-lib fontconfig libinput
+  clang libxkbcommon libxkbcommon-x11 openxr openvr dav1d alsa-lib fontconfig libinput xwayland-satellite
 ```
 
 *(For WayVR also install `rust` or `rustup` if `cargo` is not installed yet.)*
