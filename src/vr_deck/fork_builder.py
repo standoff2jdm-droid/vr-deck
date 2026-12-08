@@ -87,6 +87,25 @@ _WAYVR_BUILD_DEPS: tuple[tuple[str, str, str, str], ...] = (
     ("pc", "egl", "libglvnd", "libegl-dev"),
 )
 
+_VRCX0_BUILD_DEPS: tuple[tuple[str, str, str, str], ...] = (
+    ("tool", "git", "git", "git"),
+    ("tool", "node", "nodejs", "nodejs"),
+    ("tool", "npm", "npm", "npm"),
+    ("tool", "cargo", "rust", "cargo"),
+    ("tool", "clang", "clang", "clang"),
+    ("pc", "webkit2gtk-4.1", "webkit2gtk-4.1", "libwebkit2gtk-4.1-dev"),
+    ("pc", "gtk+-3.0", "gtk3", "libgtk-3-dev"),
+    ("pc", "ayatana-appindicator3-0.1", "libayatana-appindicator", "libayatana-appindicator3-dev"),
+    ("pc", "librsvg-2.0", "librsvg", "librsvg2-dev"),
+    ("pc", "openssl", "openssl", "libssl-dev"),
+)
+
+_BUILD_DEPS_BY_COMPONENT = {
+    "wivrn": _WIVRN_BUILD_DEPS,
+    "wayvr": _WAYVR_BUILD_DEPS,
+    "vrcx0": _VRCX0_BUILD_DEPS,
+}
+
 
 def _pkg_config_exists(mod: str) -> bool:
     if not shutil.which("pkg-config"):
@@ -140,7 +159,7 @@ def find_missing_build_deps(components: str | tuple[str, ...], distro: Optional[
     pkg_idx = 2 if dist == "arch" else 3
     missing: list[str] = []
     for name in names:
-        table = _WIVRN_BUILD_DEPS if name == "wivrn" else (_WAYVR_BUILD_DEPS if name == "wayvr" else ())
+        table = _BUILD_DEPS_BY_COMPONENT.get(name, ())
         for kind, key, arch_pkg, deb_pkg in table:
             if not _dep_present(kind, key):
                 pkg = arch_pkg if pkg_idx == 2 else deb_pkg
@@ -187,9 +206,13 @@ def _run_stream(
     stop_ev: Optional[threading.Event] = None,
 ) -> int:
     log_cb(f"$ {' '.join(cmd)}")
+    env = dict(os.environ)
+    env.setdefault("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
+    env.setdefault("GIT_TERMINAL_PROMPT", "0")
     proc = subprocess.Popen(
         cmd,
         cwd=str(cwd) if cwd else None,
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -300,6 +323,7 @@ def install_wayvr(
             if not _apply_patches(repo_dir, patches, log_cb, stop_ev):
                 return False, "Failed to apply WayVR patches"
 
+    log_cb("[wayvr] Cargo fetching & compiling (first build fetches ~530 MB ValveSoftware/openvr.git; wait a few minutes)...")
     if _run_stream(["cargo", "build", "--release", "--all-features"], repo_dir, log_cb, stop_ev) != 0:
         return False, "WayVR cargo build failed"
 
@@ -406,6 +430,9 @@ def install_vrcx0(
             return True, found
         return False, "No local VRCX-0 binary/AppImage found"
 
+    ok_deps, msg_deps = _require_build_deps(("vrcx0",), log_cb)
+    if not ok_deps:
+        return False, msg_deps
     src_dir = Path.home() / ".local" / "src" / "vrcx-0"
     if not (src_dir / "package.json").exists():
         if not shutil.which("git"):
@@ -418,7 +445,7 @@ def install_vrcx0(
     if not ok_rust:
         return False, msg_rust
 
-    log_cb(f"[vrcx-0] building from {src_dir}...")
+    log_cb(f"[vrcx-0] building from {src_dir} (Cargo compiles silently for 1-2 min after generate-third-party-licenses.ts)...")
     if not (src_dir / "node_modules").exists():
         if _run_stream(["npm", "ci"], src_dir, log_cb, stop_ev) != 0:
             return False, "VRCX-0 npm ci failed"
@@ -561,6 +588,8 @@ def run_auto_setup(
         needed_builds.append("wivrn")
     if do_wayvr:
         needed_builds.append("wayvr")
+    if do_vrcx and cfg.vrcx_mode not in ("skip", "appimage"):
+        needed_builds.append("vrcx0")
     if needed_builds:
         ok_deps, msg_deps = _require_build_deps(tuple(needed_builds), log_cb)
         if not ok_deps:

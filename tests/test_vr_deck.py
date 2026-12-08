@@ -194,7 +194,7 @@ def test_build_deps_precheck_detects_missing_vulkan_headers(monkeypatch):
 
     monkeypatch.setattr(fb, "detect_distro_id", lambda: "arch")
     monkeypatch.setattr(fb, "_dep_present", lambda _k, _v: True)
-    missing_all, hint_all = find_missing_build_deps(("wivrn", "wayvr"), distro="arch")
+    missing_all, hint_all = find_missing_build_deps(("wivrn", "wayvr", "vrcx0"), distro="arch")
     assert missing_all == []
     assert hint_all == ""
 
