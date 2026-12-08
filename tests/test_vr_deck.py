@@ -192,11 +192,12 @@ def test_bundled_patches_preflight_and_compact_script(tmp_path):
 def test_build_deps_precheck_detects_missing_vulkan_headers(monkeypatch):
     import vr_deck.fork_builder as fb
 
-    missing_real, hint_real = find_missing_build_deps(("wivrn", "wayvr"), distro="arch")
-    assert missing_real == []
-    assert hint_real == ""
-
     monkeypatch.setattr(fb, "detect_distro_id", lambda: "arch")
+    monkeypatch.setattr(fb, "_dep_present", lambda _k, _v: True)
+    missing_all, hint_all = find_missing_build_deps(("wivrn", "wayvr"), distro="arch")
+    assert missing_all == []
+    assert hint_all == ""
+
     monkeypatch.setattr(
         fb,
         "_dep_present",
@@ -211,6 +212,30 @@ def test_build_deps_precheck_detects_missing_vulkan_headers(monkeypatch):
     assert ok is False
     assert "vulkan-headers" in msg
     assert any("sudo pacman -S --needed vulkan-headers" in ln for ln in logs)
+
+    # Test automatic rustup default initialization when cargo shim has no default toolchain
+    cargo_state = {"ready": False}
+    ran: list[list[str]] = []
+
+    monkeypatch.setattr(fb.shutil, "which", lambda t: f"/usr/bin/{t}" if t in ("cargo", "rustup") else None)
+    monkeypatch.setattr(
+        fb.subprocess,
+        "run",
+        lambda *_a, **_kw: type("P", (), {"returncode": 0 if cargo_state["ready"] else 1})(),
+    )
+
+    def fake_stream(cmd, *_a, **_kw):
+        ran.append(cmd)
+        if cmd == ["rustup", "default", "stable"]:
+            cargo_state["ready"] = True
+            return 0
+        return 1
+
+    monkeypatch.setattr(fb, "_run_stream", fake_stream)
+    rust_logs: list[str] = []
+    ok_rust, msg_rust = fb._ensure_rust_toolchain(rust_logs.append)
+    assert ok_rust is True and msg_rust == ""
+    assert ["rustup", "default", "stable"] in ran
 
 
 def test_tailer_and_proc_probe(tmp_path):

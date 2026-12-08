@@ -251,6 +251,26 @@ def _apply_patches(repo_dir: Path, patches: list[Path], log_cb: Callable[[str], 
     return True
 
 
+def _ensure_rust_toolchain(
+    log_cb: Callable[[str], None],
+    stop_ev: Optional[threading.Event] = None,
+) -> tuple[bool, str]:
+    """Ensure cargo is runnable, initializing `rustup default stable` when rustup has no default."""
+    if not shutil.which("cargo"):
+        return False, "Missing build tool: cargo (install rust or rustup)"
+    probe = subprocess.run(["cargo", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    if probe.returncode == 0:
+        return True, ""
+    if shutil.which("rustup"):
+        log_cb("[rust] no default toolchain configured; running: rustup default stable")
+        if _run_stream(["rustup", "default", "stable"], None, log_cb, stop_ev) == 0:
+            probe2 = subprocess.run(["cargo", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            if probe2.returncode == 0:
+                return True, ""
+        return False, "Failed to initialize rustup toolchain (run: rustup default stable)"
+    return False, "cargo is present but not runnable (run: rustup default stable)"
+
+
 def install_wayvr(
     mode: str,
     cfg: AppConfig,
@@ -261,9 +281,11 @@ def install_wayvr(
     ok_deps, msg_deps = _require_build_deps(("wayvr",), log_cb)
     if not ok_deps:
         return False, msg_deps
-    for tool in ("git", "cargo"):
-        if not shutil.which(tool):
-            return False, f"Missing build tool: {tool}"
+    if not shutil.which("git"):
+        return False, "Missing build tool: git"
+    ok_rust, msg_rust = _ensure_rust_toolchain(log_cb, stop_ev)
+    if not ok_rust:
+        return False, msg_rust
 
     local_repo = Path.home() / ".local" / "src" / "wayvr"
     if mode == "patched" and (local_repo / "Cargo.toml").exists():
@@ -390,9 +412,11 @@ def install_vrcx0(
             return False, "git not installed"
         if not _clone_or_update("https://github.com/Map1en/VRCX-0.git", "v2.36.0", src_dir, log_cb, stop_ev):
             return False, "Failed to clone VRCX-0"
-    for tool in ("npm", "cargo"):
-        if not shutil.which(tool):
-            return False, f"Missing build tool for VRCX-0: {tool}"
+    if not shutil.which("npm"):
+        return False, "Missing build tool for VRCX-0: npm"
+    ok_rust, msg_rust = _ensure_rust_toolchain(log_cb, stop_ev)
+    if not ok_rust:
+        return False, msg_rust
 
     log_cb(f"[vrcx-0] building from {src_dir}...")
     if not (src_dir / "node_modules").exists():
