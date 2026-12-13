@@ -3,15 +3,42 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import signal
 import sys
 import threading
+from dataclasses import asdict
 
-from .config import load_config, save_config
+from . import __version__
+from .config import load_config, sanitize_config, save_config
 from miband7_ble_hr import parse_auth_key, scan_ble_hr_devices
 from .osc_service import OscBridgeEngine
 from .preflight import run_preflight_checks
 from .vr_session import run_wivrn_session_hook, write_compact_wivrn_session_sh
+
+
+def parse_host_port(raw: str, default_port: int = 9000) -> tuple[str, int]:
+    """Parse ``host``, ``host:port``, ``[::1]:9000``, or a bare IPv6 address."""
+    value = (raw or "").strip()
+    if not value:
+        raise ValueError("empty host")
+    if value.startswith("["):
+        host, sep, rest = value[1:].partition("]")
+        if not sep or not host:
+            raise ValueError("invalid bracketed IPv6 address")
+        if rest and not rest.startswith(":"):
+            raise ValueError("invalid port separator")
+        port = int(rest[1:]) if rest[1:] else default_port
+    elif value.count(":") == 1:
+        host, port_text = value.rsplit(":", 1)
+        port = int(port_text)
+    else:
+        host, port = value, default_port
+    if not host:
+        raise ValueError("empty host")
+    if not 1 <= port <= 65535:
+        raise ValueError("port must be between 1 and 65535")
+    return host, port
 
 
 def _run_osc_headless(args: argparse.Namespace) -> int:
@@ -19,9 +46,10 @@ def _run_osc_headless(args: argparse.Namespace) -> int:
     if args.source:
         cfg.hr_source = args.source
     if args.vrchat:
-        host, port = args.vrchat.rsplit(":", 1)
-        cfg.vrchat_host = host
-        cfg.vrchat_port = int(port)
+        try:
+            cfg.vrchat_host, cfg.vrchat_port = parse_host_port(args.vrchat)
+        except ValueError as exc:
+            raise SystemExit(f"Invalid --vrchat value {args.vrchat!r}: {exc}") from exc
     if args.bind:
         cfg.http_bind = args.bind
     if args.port:
@@ -41,6 +69,12 @@ def _run_osc_headless(args: argparse.Namespace) -> int:
         cfg.enable_params = False
     if args.no_stats:
         cfg.enable_stats = False
+
+    if args.port is not None and not 1 <= args.port <= 65535:
+        raise SystemExit("--port must be between 1 and 65535")
+    if args.timeout is not None and args.timeout <= 0:
+        raise SystemExit("--timeout must be positive")
+    sanitize_config(cfg)
 
     if getattr(args, "scan", False):
         matches = asyncio.run(scan_ble_hr_devices())
@@ -100,12 +134,25 @@ def main(argv: list[str] | None = None) -> int:
         print(msg)
         return 0 if ok else 1
     if argv and argv[0] == "preflight":
+        rest = argv[1:]
+        results = run_preflight_checks(load_config())
+        if "--json" in rest:
+            print(json.dumps([asdict(r) for r in results], ensure_ascii=False, indent=2))
+        else:
+            for res in results:
+                print(f"[{res.status.upper():5}] {res.title}: {res.summary}")
+        if "--strict" in rest and any(r.status == "error" for r in results):
+            return 1
+        return 0
+    if argv and argv[0] == "diagnostics":
+        from .diagnostics import build_diagnostics_report
+
         cfg = load_config()
-        for res in run_preflight_checks(cfg):
-            print(f"[{res.status.upper():5}] {res.title}: {res.summary}")
+        print(build_diagnostics_report(cfg, run_preflight_checks(cfg)), end="")
         return 0
 
     ap = argparse.ArgumentParser(prog="vr-deck", description="VR Deck: WiVRn, WayVR & VRChat OSC Control Deck")
+    ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     ap.add_argument("--minimized", action="store_true", help="Start minimized to system tray")
     ap.add_argument("--start-osc", action="store_true", help="Start OSC engine immediately on GUI launch")
     ap.add_argument("--osc-only", action="store_true", help="Run headless OSC + telemetry bridge without GUI")

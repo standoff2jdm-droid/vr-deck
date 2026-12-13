@@ -9,7 +9,7 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QThread, QTimer, Signal
+from PySide6.QtCore import QSettings, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QCloseEvent, QIcon
 from PySide6.QtWidgets import (
     QApplication,
@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
-from ..config import AppConfig, load_config, save_config
+from ..config import AppConfig, load_config, save_config, xdg_config_home
 from ..i18n import detect_language, tr
 from ..osc_service import BridgeSnapshot, OscBridgeEngine
 from ..preflight import apply_rapl_permission_fix
@@ -179,6 +179,13 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(_load_app_icon())
         self.resize(1060, 790)
         self.setMinimumSize(880, 640)
+        self._settings = QSettings(
+            str(xdg_config_home() / "vr-deck" / "window.ini"),
+            QSettings.Format.IniFormat,
+        )
+        geometry = self._settings.value("geometry")
+        if geometry is not None:
+            self.restoreGeometry(geometry)
 
         self._osc = OscBridgeEngine(
             self._cfg,
@@ -228,6 +235,7 @@ class MainWindow(QMainWindow):
             self.toggle_osc,
             self._osc.set_ble_debug,
             lambda m: self._append_log("osc", m),
+            self._test_osc,
         )
         self.tab_started = GettingStartedTab(
             self._get_cfg,
@@ -419,6 +427,9 @@ class MainWindow(QMainWindow):
         self._osc.start(self._cfg)
         self._append_log("osc", "Started OSC & telemetry engine")
 
+    def _test_osc(self) -> tuple[bool, str]:
+        return self._osc.send_test_message()
+
     def start_or_restart_wayvr(self) -> None:
         ok, msg = start_wayvr_overlay(self._cfg)
         self._append_log("session", msg)
@@ -521,6 +532,11 @@ class MainWindow(QMainWindow):
         if self._osc.is_running:
             self._osc.stop()
         self.tab_logs.shutdown()
+        try:
+            self._settings.setValue("geometry", self.saveGeometry())
+            self._settings.sync()
+        except Exception:
+            pass
         self.tray.hide()
         QApplication.quit()
 

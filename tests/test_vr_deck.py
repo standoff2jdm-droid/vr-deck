@@ -1,12 +1,22 @@
 """Unit tests for VR Deck core telemetry (Intel/AMD), BLE HR, OSC, i18n, patches, and GUI."""
 from __future__ import annotations
 
+import json
 import math
 import os
 import struct
 import subprocess
 
-from vr_deck.config import AppConfig, load_config, save_config
+from vr_deck.cli import parse_host_port
+from vr_deck.config import (
+    AppConfig,
+    autostart_enabled,
+    load_config,
+    sanitize_config,
+    save_config,
+    set_autostart,
+)
+from vr_deck.diagnostics import build_diagnostics_report
 from vr_deck.fork_builder import (
     find_missing_build_deps,
     get_bundled_wayvr_patches,
@@ -279,6 +289,114 @@ def test_gui_main_window_bilingual_smoke(monkeypatch, tmp_path):
     win.deleteLater()
     app.processEvents()
     os.environ.pop("QT_QPA_PLATFORM", None)
+
+
+def test_parse_host_port_variants():
+    assert parse_host_port("127.0.0.1:9000") == ("127.0.0.1", 9000)
+    assert parse_host_port("localhost") == ("localhost", 9000)
+    assert parse_host_port("[::1]:9100") == ("::1", 9100)
+    assert parse_host_port("2001:db8::1") == ("2001:db8::1", 9000)
+    for bad in ("", "host:0", "host:70000", "[::1"):
+        try:
+            parse_host_port(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"{bad!r} should fail")
+
+
+def test_config_sanitize_and_bool_strings(tmp_path):
+    p = tmp_path / "config.json"
+    p.write_text(
+        json.dumps(
+            {
+                "chatbox_compact": "false",
+                "enable_stats": "no",
+                "vrchat_port": 99999,
+                "http_port": 1,
+                "osc_interval_sec": 0.1,
+                "hr_source": "bogus",
+                "miband7_mac": "aa-bb-cc-dd-ee-ff",
+                "miband7_auth_key": "0x" + "AB" * 16,
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = load_config(p)
+    assert cfg.chatbox_compact is False
+    assert cfg.enable_stats is False
+    assert cfg.vrchat_port == 65535
+    assert cfg.http_port == 1024
+    assert cfg.osc_interval_sec == 1.5
+    assert cfg.hr_source == "miband7"
+    assert cfg.miband7_mac == "AA:BB:CC:DD:EE:FF"
+    assert cfg.miband7_auth_key == "ab" * 16
+
+    partial = AppConfig(miband7_auth_key="deadbeef")
+    sanitize_config(partial)
+    assert partial.miband7_auth_key == ""
+
+
+def test_autostart_roundtrip(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    exe = tmp_path / "vr-deck"
+    exe.write_text("#!/bin/sh\n", encoding="utf-8")
+    exe.chmod(0o755)
+
+    ok, msg = set_autostart(True, exe=str(exe))
+    assert ok, msg
+    assert autostart_enabled()
+    entry = (tmp_path / "config" / "autostart" / "vr-deck.desktop").read_text(encoding="utf-8")
+    assert f"Exec={exe} --minimized" in entry
+    assert "X-GNOME-Autostart-enabled=true" in entry
+
+    ok, msg = set_autostart(False)
+    assert ok, msg
+    assert not autostart_enabled()
+
+
+def test_diagnostics_report_smoke():
+    report = build_diagnostics_report(AppConfig(), run_preflight_checks(AppConfig()))
+    assert "VR Deck 0.2.0" in report
+    assert "Environment checks:" in report
+    assert "wivrn:" in report
+
+
+def test_send_test_message_uses_udp(monkeypatch):
+    import vr_deck.osc_service as osc
+
+    sent: list[tuple[bytes, tuple[str, int]]] = []
+
+    class FakeSocket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def sendto(self, payload, target):
+            sent.append((payload, target))
+
+    monkeypatch.setattr(osc.socket, "socket", lambda *_a, **_kw: FakeSocket())
+    logs: list[str] = []
+    engine = osc.OscBridgeEngine(
+        AppConfig(vrchat_host="127.0.0.1", vrchat_port=9000),
+        on_log=logs.append,
+    )
+    ok, msg = engine.send_test_message()
+    assert ok, msg
+    assert len(sent) == 3
+    assert all(target == ("127.0.0.1", 9000) for _, target in sent)
+    assert any(b"/chatbox/input" in payload for payload, _ in sent)
+    assert logs
+
+    def raising_socket(*_a, **_kw):
+        raise OSError("network down")
+
+    monkeypatch.setattr(osc.socket, "socket", raising_socket)
+    ok, msg = engine.send_test_message()
+    assert ok is False
+    assert "network down" in msg
 
 
 def test_rssi_monitor_dialog_smoke(monkeypatch):

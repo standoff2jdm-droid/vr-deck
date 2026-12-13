@@ -1,5 +1,9 @@
 # VR Deck
 
+[![CI](https://github.com/standoff2jdm-droid/vr-deck/actions/workflows/ci.yml/badge.svg)](https://github.com/standoff2jdm-droid/vr-deck/actions/workflows/ci.yml)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab.svg)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
 Friendly desktop control deck, **first-run auto-installer**, VR session launcher, **Bluetooth HR / Mi Band 7 BLE -> VRChat OSC** bridge, and live **log viewer** for Linux VR (WiVRn + WayVR, NVIDIA & AMD, Russian & English).
 
 ---
@@ -25,6 +29,19 @@ Friendly desktop control deck, **first-run auto-installer**, VR session launcher
 - **Unified Live Logs (`Logs` / `Логи`)**
   - Real-time log stream for OSC/BLE, WayVR, WiVRn (`journalctl --user`), and installer output.
 - **Full Russian & English UI (`RU` / `EN`)**
+- **One-click OSC test** — sends a chatbox message and `HR=72` to the configured VRChat target, so you can verify OSC without launching VRChat.
+- **Copy diagnostics** — a single button collects version, OS, session, CPU/GPU, settings, paths, and environment checks for bug reports.
+- **Run at login** — optional XDG autostart entry that starts VR Deck minimised in the system tray.
+- **Crash-safe config** — hand-edited `config.json` values are normalised and clamped instead of breaking the app.
+
+### What's new in 0.2.0
+
+- Safer config loading (string booleans, port/interval clamps, MAC/Auth Key normalisation).
+- Graceful OSC send errors with a single clear log line instead of a dead bridge thread.
+- `--version`, `preflight --json`, `preflight --strict`, and `diagnostics` CLI commands.
+- Window geometry is remembered between launches.
+- Log folder shortcut and localised chart placeholders.
+- CI workflow running the test suite on Python 3.10–3.13 (offscreen Qt).
 
 ---
 
@@ -66,6 +83,48 @@ sudo pacman -S --needed base-devel git cmake ninja pkgconf \
 ```
 
 *(For WayVR also install `rust` or `rustup` if `cargo` is not installed yet.)*
+
+---
+
+## CLI Reference
+
+```bash
+vr-deck                          # launch the GUI
+vr-deck --minimized              # start in the system tray
+vr-deck --start-osc              # launch GUI and start the OSC bridge immediately
+vr-deck --version                # print the version
+vr-deck preflight                # human-readable environment checks
+vr-deck preflight --json         # machine-readable checks
+vr-deck preflight --strict       # exit 1 when a required check fails
+vr-deck diagnostics              # full support report (paste into an issue)
+vr-deck --rssi                   # standalone live BLE RSSI meter
+vr-deck --osc-only               # headless OSC + telemetry bridge
+vr-deck --osc-only --source fake --vrchat 127.0.0.1:9000
+vr-deck write-hook               # write ~/.local/bin/wivrn-session.sh and wire WiVRn
+vr-deck session-hook             # used by WiVRn on headset connect
+```
+
+`vr-deck-osc` is the same headless bridge under a dedicated entry point.
+
+## Troubleshooting
+
+- **No heart rate / `--` in the HR card** — run the built-in BLE scan, make sure the band is on the wrist, and disable Bluetooth on the phone while the band is paired to the PC. Mi Band 7 also needs the 32-hex Auth Key.
+- **OSC test fails** — check the target in `OSC & Telemetry` (default `127.0.0.1:9000`) and enable OSC in VRChat. The test sends `chatbox/input` and `avatar/parameters/HR`.
+- **VRChat parameters do not move** — confirm the avatar exposes `HR`, `isHRConnected`, `HMDBattery`, `CPULoad`, and `GPULoad` (or disable the unused groups).
+- **WiVRn does not launch the session hook** — click `Write compact wivrn-session.sh` in `VR & Launch`, then check `~/.config/wivrn/config.json`.
+- **Need help** — open `Getting Started`, click **Copy Diagnostics**, and paste the report into a GitHub issue.
+
+## Development
+
+```bash
+git clone https://github.com/standoff2jdm-droid/vr-deck.git
+cd vr-deck
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q
+```
+
+The test suite runs headlessly; no physical headset or Bluetooth adapter is required.
 
 ---
 

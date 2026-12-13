@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..config import AppConfig, WAYVR_CONFIG_DIR
+from ..config import AppConfig, WAYVR_CONFIG_DIR, autostart_enabled, set_autostart
 from ..i18n import detect_language, tr
 from ..vr_session import VrStatus
 from .widgets import StatusPill
@@ -129,6 +129,9 @@ class VrSessionTab(QWidget):
         self.chk_slimevr.setChecked(cfg.auto_start_slimevr)
         self.chk_game = QCheckBox()
         self.chk_game.setChecked(cfg.auto_launch_game)
+        self.chk_autostart = QCheckBox()
+        self.chk_autostart.setChecked(autostart_enabled())
+        self.chk_autostart.toggled.connect(self._toggle_autostart)
 
         self.ed_steam = QLineEdit(cfg.steam_launch_cmd)
         comp_row = QHBoxLayout()
@@ -147,6 +150,7 @@ class VrSessionTab(QWidget):
         form.addRow("", self.chk_osc)
         form.addRow("", self.chk_slimevr)
         form.addRow("", self.chk_game)
+        form.addRow("", self.chk_autostart)
         form.addRow(self.lbl_game_cmd, self.ed_steam)
         form.addRow(self.lbl_comp_cmd, comp_row)
         form.addRow(self.lbl_slimevr_cmd, self.ed_slimevr)
@@ -214,6 +218,7 @@ class VrSessionTab(QWidget):
         self.chk_osc.setText(tr(lang, "vr.auto_osc"))
         self.chk_slimevr.setText(tr(lang, "vr.auto_slimevr"))
         self.chk_game.setText(tr(lang, "vr.auto_vrc"))
+        self.chk_autostart.setText(tr(lang, "vr.autostart"))
         self.lbl_game_cmd.setText(tr(lang, "vr.game_cmd"))
         self.lbl_comp_cmd.setText(tr(lang, "vr.comp_cmd"))
         self.ed_comp.setPlaceholderText(tr(lang, "vr.comp_ph"))
@@ -228,6 +233,14 @@ class VrSessionTab(QWidget):
         self.lbl_kbd.setText(tr(lang, "vr.kbd_lbl"))
         self.btn_apply_tweaks.setText(tr(lang, "vr.apply_tweaks"))
         self.update_status(self._last_status)
+
+    def _toggle_autostart(self, checked: bool) -> None:
+        ok, msg = set_autostart(checked)
+        self._on_log(f"[session] {msg}")
+        if not ok:
+            self.chk_autostart.blockSignals(True)
+            self.chk_autostart.setChecked(not checked)
+            self.chk_autostart.blockSignals(False)
 
     def _browse_companion(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "VRCX-0 / Companion", str(Path.home()))

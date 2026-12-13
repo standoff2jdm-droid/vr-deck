@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -30,6 +32,9 @@ LEGACY_PULSOID_FILE = LEGACY_HR_OSC_DIR / "pulsoid_token"
 WIVRN_CONFIG_FILE = xdg_config_home() / "wivrn" / "config.json"
 WAYVR_CONFIG_DIR = xdg_config_home() / "wayvr"
 WIVRN_SESSION_SCRIPT = Path.home() / ".local" / "bin" / "wivrn-session.sh"
+
+HR_SOURCES = ("none", "ble_hr", "miband7", "pulsoid", "http", "fake")
+_MAC_RE = re.compile(r"^(?:[0-9A-F]{2}:){5}[0-9A-F]{2}$")
 
 
 @dataclass
@@ -83,6 +88,57 @@ def normalize_hex_key(raw: str) -> str:
     return "".join(ch for ch in cleaned if ch in "0123456789abcdef")
 
 
+def normalize_mac(raw: str) -> str:
+    """Return an upper-case MAC when it looks valid, otherwise the trimmed input."""
+    value = (raw or "").strip().upper().replace("-", ":")
+    return value if _MAC_RE.match(value) else (raw or "").strip().upper()
+
+
+def _clamp(value: Any, low: int, high: int, fallback: int) -> int:
+    try:
+        return max(low, min(high, int(value)))
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    return str(value).strip().lower() in ("1", "true", "yes", "on", "да")
+
+
+def sanitize_config(cfg: AppConfig) -> AppConfig:
+    """Clamp and normalise values so a hand-edited config cannot crash the app."""
+    if cfg.language not in ("auto", "ru", "en"):
+        cfg.language = "auto"
+    if cfg.hr_source not in HR_SOURCES:
+        cfg.hr_source = "miband7"
+    cfg.vrchat_host = (cfg.vrchat_host or "").strip() or "127.0.0.1"
+    cfg.http_bind = (cfg.http_bind or "").strip() or "127.0.0.1"
+    cfg.vrchat_port = _clamp(cfg.vrchat_port, 1, 65535, 9000)
+    cfg.http_port = _clamp(cfg.http_port, 1024, 65535, 8787)
+    try:
+        interval = float(cfg.osc_interval_sec)
+    except (TypeError, ValueError):
+        interval = 3.0
+    cfg.osc_interval_sec = max(1.5, min(60.0, interval))
+    try:
+        timeout = float(cfg.hr_timeout_sec)
+    except (TypeError, ValueError):
+        timeout = 15.0
+    cfg.hr_timeout_sec = max(3.0, min(120.0, timeout))
+    cfg.ble_hr_mac = normalize_mac(cfg.ble_hr_mac)
+    cfg.miband7_mac = normalize_mac(cfg.miband7_mac)
+    cfg.miband7_auth_key = normalize_hex_key(cfg.miband7_auth_key)
+    if len(cfg.miband7_auth_key) != 32:
+        # Keep partial keys out of persisted state; the UI shows a helpful error instead.
+        cfg.miband7_auth_key = ""
+    cfg.chatbox_custom_note = (cfg.chatbox_custom_note or "")[:200]
+    return cfg
+
+
 def _read_json(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
@@ -103,7 +159,7 @@ def load_config(path: Path = CONFIG_FILE) -> AppConfig:
             val = raw[field_name]
             try:
                 if expected_type is bool:
-                    setattr(cfg, field_name, bool(val))
+                    setattr(cfg, field_name, _as_bool(val))
                 elif expected_type is int:
                     setattr(cfg, field_name, int(val))
                 elif expected_type is float:
@@ -146,11 +202,12 @@ def load_config(path: Path = CONFIG_FILE) -> AppConfig:
                 cfg.slimevr_mode = "appimage"
                 break
 
-    return cfg
+    return sanitize_config(cfg)
 
 
 def save_config(cfg: AppConfig, path: Path = CONFIG_FILE) -> None:
     """Persist vr-deck config and sync legacy hr-osc miband7.json for CLI interop."""
+    sanitize_config(cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(asdict(cfg), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -168,3 +225,54 @@ def save_config(cfg: AppConfig, path: Path = CONFIG_FILE) -> None:
             mb_tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
             os.chmod(mb_tmp, 0o600)
             mb_tmp.replace(LEGACY_MIBAND7_FILE)
+
+
+def autostart_file() -> Path:
+    """XDG autostart entry used to launch VR Deck in the background on login."""
+    return xdg_config_home() / "autostart" / "vr-deck.desktop"
+
+
+def autostart_enabled() -> bool:
+    return autostart_file().is_file()
+
+
+def set_autostart(enabled: bool, exe: str | None = None) -> tuple[bool, str]:
+    """Create or remove the login autostart entry (starts minimised to the tray)."""
+    path = autostart_file()
+    if not enabled:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return True, "Autostart is already disabled."
+        except OSError as exc:
+            return False, f"Cannot remove {path}: {exc}"
+        return True, "Autostart disabled."
+
+    binary = exe or shutil.which("vr-deck") or str(Path.home() / ".local" / "bin" / "vr-deck")
+    if not Path(binary).is_file():
+        return False, f"vr-deck executable not found ({binary}); run packaging/install.sh first."
+    path.parent.mkdir(parents=True, exist_ok=True)
+    exec_path = f'"{binary}"' if " " in binary else binary
+    content = "\n".join(
+        [
+            "[Desktop Entry]",
+            "Type=Application",
+            "Version=1.0",
+            "Name=VR Deck",
+            "Comment=Start VR Deck in the system tray",
+            f"Exec={exec_path} --minimized",
+            "Icon=vr-deck",
+            "Terminal=false",
+            "X-GNOME-Autostart-enabled=true",
+            "Categories=Game;Utility;System;",
+            "",
+        ]
+    )
+    tmp = path.with_suffix(".tmp")
+    try:
+        tmp.write_text(content, encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        tmp.replace(path)
+    except OSError as exc:
+        return False, f"Cannot write {path}: {exc}"
+    return True, "Autostart enabled (starts in the tray)."

@@ -53,7 +53,12 @@ class _RssiChart(QWidget):
     def __init__(self, max_points: int = 120, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._samples: deque[int] = deque(maxlen=max_points)
+        self._waiting_text = "Waiting for BLE packets (~100ms)..."
         self.setMinimumHeight(96)
+
+    def set_waiting_text(self, text: str) -> None:
+        self._waiting_text = text
+        self.update()
 
     def push(self, rssi: int) -> None:
         self._samples.append(max(-100, min(-30, rssi)))
@@ -73,7 +78,7 @@ class _RssiChart(QWidget):
 
         if len(self._samples) < 2:
             p.setPen(QColor("#64748b"))
-            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, "Waiting for BLE packets (~100ms)...")
+            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._waiting_text)
             return
 
         lo, hi = -95.0, -35.0
@@ -161,6 +166,7 @@ class RssiMonitorDialog(QDialog):
         root.addWidget(self.lbl_stats)
 
         self.chart = _RssiChart()
+        self.chart.set_waiting_text(tr(lang, "rssi.chart_wait"))
         root.addWidget(self.chart, 1)
 
         if auto_start:
@@ -201,7 +207,7 @@ class RssiMonitorDialog(QDialog):
             if len(self._pkt_times) >= 2
             else 0.0
         )
-        dt_txt = "connected" if sample.connected else (f"{sample.dt_ms:.0f} ms" if sample.dt_ms is not None else "--")
+        dt_txt = tr(self._lang, "rssi.connected") if sample.connected else (f"{sample.dt_ms:.0f} ms" if sample.dt_ms is not None else "--")
         self.lbl_stats.setText(
             f"min {min(self._history)} · avg {avg:.1f} · max {max(self._history)} dBm  |  dt: {dt_txt} · {rate:.1f} pkt/s"
         )

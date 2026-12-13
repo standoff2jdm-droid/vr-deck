@@ -7,6 +7,7 @@ from typing import Callable
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QFormLayout,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..config import AppConfig, normalize_hex_key
+from ..diagnostics import build_diagnostics_report
 from ..fork_builder import run_auto_setup
 from ..i18n import detect_language, tr
 from miband7_ble_hr import scan_ble_hr_devices, test_hr_sensor_once
@@ -161,6 +163,10 @@ class GettingStartedTab(QWidget):
         self._init_check_timer.setSingleShot(True)
         self._init_check_timer.setInterval(50)
         self._init_check_timer.timeout.connect(self.refresh_checks)
+        self._diag_timer = QTimer(self)
+        self._diag_timer.setSingleShot(True)
+        self._diag_timer.setInterval(1500)
+        self._diag_timer.timeout.connect(self._reset_diag_button)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 10, 10, 10)
@@ -200,6 +206,9 @@ class GettingStartedTab(QWidget):
         self.btn_refresh = QPushButton()
         self.btn_refresh.clicked.connect(self.refresh_checks)
         h_layout.addWidget(self.btn_refresh)
+        self.btn_diag = QPushButton()
+        self.btn_diag.clicked.connect(self._copy_diagnostics)
+        h_layout.addWidget(self.btn_diag)
         root.addWidget(header)
 
         # Group 1: Components & Auto-Installer
@@ -390,6 +399,7 @@ class GettingStartedTab(QWidget):
         self.lbl_subtitle.setText(tr(lang, "gs.subtitle"))
         self.chk_complete.setText(tr(lang, "gs.hide_startup"))
         self.btn_refresh.setText(tr(lang, "gs.recheck"))
+        self.btn_diag.setText(tr(lang, "gs.copy_diag"))
         self.stack_box.setTitle(tr(lang, "gs.stack_group"))
         self.lbl_wivrn.setText(tr(lang, "gs.wivrn_lbl"))
         self.cmb_wivrn_mode.setItemText(0, tr(lang, "gs.wivrn_patched"))
@@ -451,6 +461,17 @@ class GettingStartedTab(QWidget):
         cfg = self._get_config()
         cfg.onboarding_completed = checked
         self._on_save_config(cfg)
+
+    def _copy_diagnostics(self) -> None:
+        lang = self._lang()
+        report = build_diagnostics_report(self._get_config(), self._last_results)
+        QApplication.clipboard().setText(report)
+        self._on_log("[session] diagnostics copied to clipboard")
+        self.btn_diag.setText(tr(lang, "gs.copied"))
+        self._diag_timer.start()
+
+    def _reset_diag_button(self) -> None:
+        self.btn_diag.setText(tr(self._lang(), "gs.copy_diag"))
 
     def _save_wizard_choices(self) -> AppConfig:
         cfg = self._get_config()
@@ -586,6 +607,7 @@ class GettingStartedTab(QWidget):
         self._shutting_down = True
         self._preflight_pending = False
         self._init_check_timer.stop()
+        self._diag_timer.stop()
         if self._worker is not None and self._worker.isRunning():
             self._worker.stop_ev.set()
         for t in (self._preflight_thread, self._scan_thread, self._test_thread, self._worker):

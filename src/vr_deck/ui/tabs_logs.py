@@ -7,7 +7,8 @@ from collections import deque
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QThread, QTimer, Signal
+from PySide6.QtCore import QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -129,12 +130,15 @@ class LogsTab(QWidget):
         self.btn_export.clicked.connect(self._export_bundle)
         self.btn_clear = QPushButton()
         self.btn_clear.clicked.connect(self._clear)
+        self.btn_open_dir = QPushButton()
+        self.btn_open_dir.clicked.connect(self._open_logs_dir)
 
         bar.addWidget(self.cmb_cat)
         bar.addWidget(self.ed_search, 1)
         bar.addWidget(self.chk_autoscroll)
         bar.addWidget(self.btn_copy)
         bar.addWidget(self.btn_export)
+        bar.addWidget(self.btn_open_dir)
         bar.addWidget(self.btn_clear)
         root.addLayout(bar)
 
@@ -160,6 +164,7 @@ class LogsTab(QWidget):
         self.chk_autoscroll.setText(tr(lang, "logs.autoscroll"))
         self.btn_copy.setText(tr(lang, "logs.copy"))
         self.btn_export.setText(tr(lang, "logs.save"))
+        self.btn_open_dir.setText(tr(lang, "logs.open_dir"))
         self.btn_clear.setText(tr(lang, "logs.clear"))
 
     def shutdown(self) -> None:
@@ -222,6 +227,9 @@ class LogsTab(QWidget):
         self._entries.clear()
         self._pending_lines.clear()
         self.view.clear()
+
+    def _open_logs_dir(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(state_dir())))
 
     def _copy_visible(self) -> None:
         QApplication.clipboard().setText(self.view.toPlainText())

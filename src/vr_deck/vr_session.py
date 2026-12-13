@@ -270,13 +270,17 @@ def probe_vr_status(cfg: AppConfig) -> VrStatus:
     cmdlines = [cmd for _, cmd in procs]
     cmdlines_low = [cmd.lower() for cmd in cmdlines]
 
+    procs_low = [(comm.lower(), cmd.lower()) for comm, cmd in procs]
+
     companion_active = False
     if cfg.companion_cmd.strip():
-        exe = Path(shlex.split(cfg.companion_cmd.strip())[0]).name.lower()
-        companion_active = any(exe in c.lower() or exe in cmd for (c, _), cmd in zip(procs, cmdlines_low))
+        parts = shlex.split(cfg.companion_cmd.strip())
+        if parts:
+            exe = Path(parts[0]).name.lower()
+            companion_active = any(exe in comm or exe in cmd for comm, cmd in procs_low)
 
     runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
-    slimevr_active = any("slimevr" in c.lower() or "slimevr" in cmd for (c, _), cmd in zip(procs, cmdlines_low)) or (
+    slimevr_active = any("slimevr" in comm or "slimevr" in cmd for comm, cmd in procs_low) or (
         runtime_dir / "SlimeVRRpc"
     ).exists()
 
@@ -325,7 +329,10 @@ def start_wayvr_overlay(cfg: AppConfig) -> tuple[bool, str]:
         "--replace",
         "--wait",
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        return False, f"Cannot run systemd-run: {exc}"
     if proc.returncode == 0:
         return True, f"Started wayvr-overlay.service ({wayvr_bin})"
     return False, (proc.stderr or proc.stdout or f"systemd-run exited {proc.returncode}").strip()
@@ -360,7 +367,10 @@ def start_external_osc_unit(vr_deck_exe: Optional[str] = None) -> tuple[bool, st
         exe,
         "--osc-only",
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        return False, f"Cannot run systemd-run: {exc}"
     if proc.returncode == 0:
         return True, "Started vr-deck-osc.service"
     return False, (proc.stderr or proc.stdout or f"systemd-run exited {proc.returncode}").strip()
@@ -372,28 +382,57 @@ def launch_wivrn_dashboard() -> tuple[bool, str]:
     dash = shutil.which("wivrn-dashboard")
     if not dash:
         return False, "wivrn-dashboard binary not found"
-    subprocess.Popen([dash], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        subprocess.Popen([dash], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        return False, f"Cannot launch wivrn-dashboard: {exc}"
     return True, "Launched wivrn-dashboard"
+
+
+def _resolve_command(parts: list[str]) -> bool:
+    """True when the first shlex token is an executable path or found in PATH."""
+    if not parts:
+        return False
+    exe = os.path.expanduser(parts[0])
+    if "/" in exe:
+        return os.path.isfile(exe) and os.access(exe, os.X_OK)
+    return shutil.which(exe) is not None
 
 
 def launch_companion(cfg: AppConfig) -> tuple[bool, str]:
     cmd_str = cfg.companion_cmd.strip()
     if not cmd_str:
         return True, "No companion app configured"
-    parts = shlex.split(cmd_str)
+    try:
+        parts = shlex.split(cmd_str)
+    except ValueError as exc:
+        return False, f"Invalid companion command: {exc}"
+    if not _resolve_command(parts):
+        return False, f"Executable '{parts[0]}' not found"
+    parts[0] = os.path.expanduser(parts[0])
     exe_name = Path(parts[0]).name
     if _pgrep_exact(exe_name, full=True):
         return True, f"{exe_name} is already running"
-    subprocess.Popen(parts, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        subprocess.Popen(parts, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        return False, f"Cannot launch {exe_name}: {exc}"
     return True, f"Launched {exe_name}"
 
 
 def launch_vrchat(cfg: AppConfig) -> tuple[bool, str]:
     cmd_str = cfg.steam_launch_cmd.strip() or "steam steam://launch/438100/VR"
-    parts = shlex.split(cmd_str)
-    if not shutil.which(parts[0]):
+    try:
+        parts = shlex.split(cmd_str)
+    except ValueError as exc:
+        return False, f"Invalid VR game command: {exc}"
+    if not _resolve_command(parts):
         return False, f"Executable '{parts[0]}' not found in PATH"
-    subprocess.Popen(parts, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    parts[0] = os.path.expanduser(parts[0])
+    try:
+        subprocess.Popen(parts, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        return False, f"Cannot launch VRChat: {exc}"
     return True, f"Triggered: {cmd_str}"
 
 
@@ -409,8 +448,17 @@ def launch_slimevr(cfg: AppConfig) -> tuple[bool, str]:
                 cmd_str = "flatpak run dev.slimevr.SlimeVR"
     if not cmd_str:
         return False, "SlimeVR not found. Install it in Getting Started."
-    parts = shlex.split(cmd_str)
-    subprocess.Popen(parts, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        parts = shlex.split(cmd_str)
+    except ValueError as exc:
+        return False, f"Invalid SlimeVR command: {exc}"
+    if not _resolve_command(parts):
+        return False, f"Executable '{parts[0]}' not found"
+    parts[0] = os.path.expanduser(parts[0])
+    try:
+        subprocess.Popen(parts, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        return False, f"Cannot launch SlimeVR: {exc}"
     return True, f"Launched {cmd_str}"
 
 

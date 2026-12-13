@@ -84,7 +84,12 @@ class HeartRateChart(QWidget):
     def __init__(self, max_points: int = 80, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._samples: deque[int] = deque(maxlen=max_points)
+        self._waiting_text = "Waiting for heart rate samples..."
         self.setMinimumHeight(110)
+
+    def set_waiting_text(self, text: str) -> None:
+        self._waiting_text = text
+        self.update()
 
     def push(self, bpm: int) -> None:
         self._samples.append(max(0, bpm))
@@ -102,7 +107,7 @@ class HeartRateChart(QWidget):
         valid = [v for v in self._samples if v > 0]
         if len(valid) < 2:
             painter.setPen(QColor("#64748b"))
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "Waiting for heart rate samples...")
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._waiting_text)
             return
 
         lo = max(35, min(valid) - 8)

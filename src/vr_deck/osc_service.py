@@ -79,6 +79,7 @@ class OscBridgeEngine:
         self._packets_sent = 0
         self._running = False
         self._ble_debug = False
+        self._last_send_error = ""
 
     def _log(self, msg: str) -> None:
         if self._on_log is not None:
@@ -99,6 +100,44 @@ class OscBridgeEngine:
         with self._lock:
             self._ble_debug = debug
 
+    def send_test_message(self, note: str = "VR Deck OSC test") -> tuple[bool, str]:
+        """Send a one-shot chatbox + HR packet so users can verify VRChat OSC quickly."""
+        with self._lock:
+            cfg = self._config
+        host = (cfg.vrchat_host or "127.0.0.1").strip()
+        try:
+            port = int(cfg.vrchat_port)
+        except (TypeError, ValueError):
+            port = 9000
+        target = (host, port)
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.sendto(encode_osc_message("/chatbox/input", note[:144], True, False), target)
+                sock.sendto(encode_osc_message("/avatar/parameters/HR", 72), target)
+                sock.sendto(encode_osc_message("/avatar/parameters/isHRConnected", True), target)
+        except OSError as exc:
+            msg = f"OSC test failed for {host}:{port}: {exc}"
+            self._log(msg)
+            return False, msg
+        msg = f"OSC test sent to {host}:{port} (chatbox + HR=72)"
+        self._log(msg)
+        return True, msg
+
+    def _send_raw_packet(self, sock: socket.socket, target: tuple[str, int], payload: bytes) -> bool:
+        try:
+            sock.sendto(payload, target)
+        except OSError as exc:
+            error = str(exc)
+            if error != self._last_send_error:
+                self._last_send_error = error
+                self._log(f"[osc] send to {target[0]}:{target[1]} failed: {error}")
+            return False
+        self._last_send_error = ""
+        return True
+
+    def _send_packet(self, sock: socket.socket, target: tuple[str, int], address: str, value: object) -> bool:
+        return self._send_raw_packet(sock, target, encode_osc_message(address, value))
+
     def start(self, config: Optional[AppConfig] = None) -> None:
         with self._lock:
             if self._running:
@@ -109,6 +148,7 @@ class OscBridgeEngine:
                 self._config = config
             self._stop_ev.clear()
             self._hr_state = {"bpm": 0, "ts": 0.0, "status": ""}
+            self._last_send_error = ""
             self._running = True
             self._main_thread = threading.Thread(
                 target=self._run_loop,
@@ -180,7 +220,13 @@ class OscBridgeEngine:
                 self._take()
 
             def do_POST(self) -> None:
-                n = int(self.headers.get("Content-Length") or 0)
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    n = 0
+                if n < 0 or n > 4096:
+                    self._send_json(413, {"ok": False, "error": "body too large"})
+                    return
                 self._take(self.rfile.read(n))
 
             def log_message(self, *args: object) -> None:
@@ -353,8 +399,8 @@ class OscBridgeEngine:
                         if stats.gpu_pct is not None:
                             param_msgs.append(("/avatar/parameters/GPULoad", stats.gpu_pct / 100.0))
                     for addr, val in param_msgs:
-                        sock.sendto(encode_osc_message(addr, val), target)
-                    self._packets_sent += len(param_msgs)
+                        if self._send_packet(sock, target, addr, val):
+                            self._packets_sent += 1
 
                 msg = format_vrchat_chatbox(
                     bpm if ok else None,
@@ -367,8 +413,9 @@ class OscBridgeEngine:
                     compact=cfg.chatbox_compact,
                 )
                 if cfg.enable_chatbox and msg:
-                    sock.sendto(encode_osc_message("/chatbox/input", msg, True, False), target)
-                    self._packets_sent += 1
+                    payload = encode_osc_message("/chatbox/input", msg, True, False)
+                    if self._send_raw_packet(sock, target, payload):
+                        self._packets_sent += 1
 
                 self._emit_snapshot(
                     BridgeSnapshot(

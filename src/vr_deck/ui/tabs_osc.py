@@ -50,12 +50,14 @@ class OscTelemetryTab(QWidget):
         on_toggle_osc: Callable[[], None],
         on_toggle_debug: Callable[[bool], None],
         on_log: Callable[[str], None],
+        on_test_osc: Callable[[], tuple[bool, str]],
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._get_config = get_config
         self._on_save_config = on_save_config
         self._on_log = on_log
+        self._on_test_osc = on_test_osc
         self._scan_thread: _BleScanThread | None = None
         self._gpu_vendor = detect_gpu_vendor().upper()
         self._last_snap = BridgeSnapshot()
@@ -63,6 +65,7 @@ class OscTelemetryTab(QWidget):
         self._last_preview: str | None = None
         self._last_len_text: str | None = None
         self._last_gpu_title: str | None = None
+        self._last_test_result: tuple[bool, str] | None = None
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(250)
@@ -219,6 +222,15 @@ class OscTelemetryTab(QWidget):
         self.btn_save.setObjectName("Primary")
         self.btn_save.clicked.connect(self._save_all)
 
+        self.btn_test_osc = QPushButton()
+        self.btn_test_osc.clicked.connect(self._test_osc)
+        self.lbl_test_osc = QLabel()
+        self.lbl_test_osc.setObjectName("Muted")
+        self.lbl_test_osc.setWordWrap(True)
+        test_row = QHBoxLayout()
+        test_row.addWidget(self.btn_test_osc)
+        test_row.addWidget(self.lbl_test_osc, 1)
+
         self.lbl_src = QLabel()
         self.lbl_target = QLabel()
         self.lbl_ble = QLabel("BLE:")
@@ -233,6 +245,7 @@ class OscTelemetryTab(QWidget):
         s_form.addRow(self.lbl_auth, auth_row)
         s_form.addRow(self.lbl_tok, tok_row)
         s_form.addRow("", self.btn_save)
+        s_form.addRow("", test_row)
         mid_row.addWidget(self.src_box, 1)
 
         root.addLayout(mid_row, 1)
@@ -275,6 +288,10 @@ class OscTelemetryTab(QWidget):
         self.btn_rssi.setText(tr(lang, "osc.rssi_btn"))
         self.btn_eye.setText(tr(lang, "osc.show"))
         self.btn_save.setText(tr(lang, "osc.save_osc"))
+        self.btn_test_osc.setText(tr(lang, "osc.test_btn"))
+        self.chart.set_waiting_text(tr(lang, "osc.waiting_hr"))
+        if self._last_test_result is not None:
+            self._render_test_result(*self._last_test_result)
         self.update_snapshot(self._last_snap)
 
     def _collect_config(self) -> AppConfig:
@@ -311,6 +328,18 @@ class OscTelemetryTab(QWidget):
     def _save_all(self) -> None:
         self._on_save_config(self._collect_config())
         self._on_log("[osc] saved HR & OSC configuration")
+
+    def _test_osc(self) -> None:
+        ok, msg = self._on_test_osc()
+        self._last_test_result = (ok, msg)
+        self._render_test_result(ok, msg)
+        self._on_log(f"[osc] {msg}")
+
+    def _render_test_result(self, ok: bool, msg: str) -> None:
+        lang = detect_language(self._get_config().language)
+        prefix = tr(lang, "osc.test_ok" if ok else "osc.test_fail")
+        self.lbl_test_osc.setText(f"{prefix} — {msg}")
+        self.lbl_test_osc.setStyleSheet("color: #34d399;" if ok else "color: #fb7185;")
 
     def _open_rssi_dialog(self) -> None:
         lang = detect_language(self._get_config().language)
