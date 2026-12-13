@@ -354,11 +354,15 @@ def test_setup_wizard_smoke(monkeypatch, tmp_path):
     assert wizard.cmb_wivrn.count() == 3
     assert wizard.cmb_hr.count() == 4
 
-    wizard.cmb_lang.setCurrentIndex(1)  # English
-    assert wizard.lbl_title.text() == "VR Deck Setup"
+    # The runner locale decides the initial language, so switch explicitly.
+    lang_idx = {wizard.cmb_lang.itemData(i): i for i in range(wizard.cmb_lang.count())}
+    wizard.cmb_lang.setCurrentIndex(lang_idx["ru"])
+    wizard.cmb_lang.setCurrentIndex(lang_idx["en"])
     assert cfg.language == "en"
+    assert wizard.lbl_title.text() == tr("en", "wiz.title")
     assert saved
 
+    wizard.retranslate("en")
     wizard._go_next()
     assert wizard.stack.currentIndex() == 1
     wizard.cmb_wivrn.setCurrentIndex(2)  # skip
@@ -369,7 +373,7 @@ def test_setup_wizard_smoke(monkeypatch, tmp_path):
     wizard._go_next()
     assert wizard.stack.currentIndex() == 3
     assert "compil" in wizard.lbl_deps.text().lower()
-    assert wizard.btn_next.text() == "Install selected"
+    assert wizard.btn_next.text() == tr("en", "wiz.install_btn")
 
     wizard.retranslate("ru")
     assert wizard.lbl_title.text() == "Настройка VR Deck"
