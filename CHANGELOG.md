@@ -2,6 +2,28 @@
 
 All notable changes to VR Deck are documented here.
 
+## [0.3.0] — 2026-12-13
+
+### Added
+
+- **Guided first-run Setup Wizard** — four steps with a sidebar: language, components, heart rate (scan/test), and a system check before installation. It opens automatically on first launch and can be reopened from Getting Started or the tray.
+- **Build dependency detection for Fedora** (including Bazzite/Nobara via `ID_LIKE=fedora`) with `dnf` package names; Arch and Debian mappings kept.
+- **One-click dependency installation** from the wizard and advanced setup via `pkexec` (`pacman`/`apt-get`/`dnf`), with a copy-command fallback and clear immutable-system guidance (`rpm-ostree` + reboot).
+- **`packaging/uninstall.sh`** (with optional `--purge`).
+- Build failures now include the last lines of `cmake`/`cargo`/`npm` output, so the real error is visible in the app instead of just “build failed”.
+- The Getting Started tab is now a clean dashboard: wizard button, sorted environment checks, copy button for every suggested command, and manual setup hidden behind “Advanced manual setup”.
+
+### Changed
+
+- `packaging/install.sh` now checks Python >= 3.10, `venv`/`ensurepip`, PySide6 >= 6.7, and git; recreates broken venvs, prints distro-specific fixes, and verifies `vr-deck --version` after installation. Added `--recreate`.
+- Package installation failures and unsupported distributions are reported explicitly instead of silently skipping checks.
+- Preflight adds a “Source Build Packages” check driven by the selected build modes.
+
+### Fixed
+
+- Installer no longer leaves users with an opaque traceback when Python venv support or PySide6 wheels are missing.
+- Fedora-family systems are no longer told to run `apt` commands.
+
 ## [0.2.0] — 2026-12-13
 
 ### Added

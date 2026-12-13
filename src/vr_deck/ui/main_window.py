@@ -47,6 +47,7 @@ from ..vr_session import (
     try_activate_existing_gui,
     write_compact_wivrn_session_sh,
 )
+from .setup_wizard import SetupWizard
 from .tabs_getting_started import GettingStartedTab
 from .tabs_logs import LogsTab
 from .tabs_osc import OscTelemetryTab
@@ -168,6 +169,7 @@ class MainWindow(QMainWindow):
         self._win_visible = True
         self._last_snap = BridgeSnapshot()
         self._ipc_server: _IpcActivateServer | None = None
+        self._wizard: SetupWizard | None = None
         self._gui_log_file = gui_log_path()
         try:
             if self._gui_log_file.is_file() and self._gui_log_file.stat().st_size > 524288:
@@ -244,6 +246,7 @@ class MainWindow(QMainWindow):
             lambda m: self._append_log("session", m),
             self.tab_osc.sync_from_config,
             self._pause_osc_for_test,
+            self.open_setup_wizard,
         )
         self.tab_session = VrSessionTab(
             self._get_cfg,
@@ -308,6 +311,7 @@ class MainWindow(QMainWindow):
         self.tab_logs.retranslate(lang)
 
         self.act_show.setText(tr(lang, "tray.show"))
+        self.act_setup.setText(tr(lang, "tray.setup"))
         self.act_tray_osc.setText(tr(lang, "tray.stop_osc" if self._last_snap.running else "tray.start_osc"))
         self.act_chat.setText(tr(lang, "tray.toggle_chat"))
         self.act_suite.setText(tr(lang, "tray.start_suite"))
@@ -381,6 +385,8 @@ class MainWindow(QMainWindow):
 
         self.act_show = QAction(self)
         self.act_show.triggered.connect(self._restore_from_tray)
+        self.act_setup = QAction(self)
+        self.act_setup.triggered.connect(self.open_setup_wizard)
         self.act_tray_osc = QAction(self)
         self.act_tray_osc.triggered.connect(self.toggle_osc)
         self.act_chat = QAction(self)
@@ -390,7 +396,7 @@ class MainWindow(QMainWindow):
         self.act_quit = QAction(self)
         self.act_quit.triggered.connect(self.force_quit)
 
-        for act in (self.act_show, self.act_tray_osc, self.act_chat, self.act_suite):
+        for act in (self.act_show, self.act_setup, self.act_tray_osc, self.act_chat, self.act_suite):
             menu.addAction(act)
         menu.addSeparator()
         menu.addAction(self.act_quit)
@@ -429,6 +435,29 @@ class MainWindow(QMainWindow):
 
     def _test_osc(self) -> tuple[bool, str]:
         return self._osc.send_test_message()
+
+    def open_setup_wizard(self) -> None:
+        """Open the guided first-run wizard (also reachable from the tray)."""
+        if self._wizard is not None:
+            self._wizard.raise_()
+            self._wizard.activateWindow()
+            return
+        dialog = SetupWizard(
+            self._get_cfg,
+            self._save_cfg,
+            lambda msg: self._append_log("session", msg),
+            self,
+        )
+        self._wizard = dialog
+        try:
+            dialog.exec()
+        finally:
+            dialog.shutdown()
+            self._wizard = None
+            self.tab_started.refresh_checks()
+            self.tab_osc.sync_from_config()
+            self._retranslate_all()
+            self._status_poller.trigger_now()
 
     def start_or_restart_wayvr(self) -> None:
         ok, msg = start_wayvr_overlay(self._cfg)
@@ -568,6 +597,8 @@ def run_gui(minimized: bool = False, start_osc: bool = False) -> int:
         win.hide()
     else:
         win.show()
+        if not cfg.onboarding_completed:
+            QTimer.singleShot(350, win.open_setup_wizard)
     try:
         return app.exec()
     finally:

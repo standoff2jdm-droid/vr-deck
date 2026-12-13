@@ -191,4 +191,72 @@ QCheckBox::indicator:checked {
     background: #0284c7;
     border-color: #38bdf8;
 }
+
+/* Setup wizard */
+QDialog {
+    background-color: #0d1117;
+    color: #e6edf3;
+    font-family: "Noto Sans", "Inter", "Segoe UI", sans-serif;
+    font-size: 13px;
+}
+
+QDialog QLabel {
+    color: #e6edf3;
+}
+
+QDialog QCheckBox {
+    color: #e6edf3;
+    spacing: 8px;
+}
+
+QFrame#WizardHeader {
+    background-color: #111827;
+    border-bottom: 1px solid #262c36;
+}
+
+QFrame#WizardSide {
+    background-color: #0f141c;
+    border-right: 1px solid #262c36;
+}
+
+QFrame#WizardFooter {
+    background-color: #111827;
+    border-top: 1px solid #262c36;
+}
+
+QFrame#WizardStep {
+    background: transparent;
+    border: none;
+    border-radius: 8px;
+}
+
+QScrollArea#WizardPage {
+    background: #0d1117;
+    border: none;
+}
+
+QWidget#WizardPageBody {
+    background: #0d1117;
+}
+
+QLabel#WizardTitle {
+    font-size: 20px;
+    font-weight: 800;
+    color: #f8fafc;
+}
+
+QLabel#WizardHero {
+    font-size: 22px;
+    font-weight: 800;
+    color: #f8fafc;
+}
+
+QLabel#WizardBadge {
+    background: #1f2633;
+    color: #7dd3fc;
+    border: 1px solid #30363d;
+    border-radius: 10px;
+    padding: 4px 10px;
+    font-weight: 700;
+}
 """

@@ -74,6 +74,13 @@ def _pkg_hint(distro: str, arch_pkgs: str, fedora_pkgs: str, deb_pkgs: str) -> s
     if distro == "arch":
         return f"sudo pacman -S --needed {arch_pkgs}"
     if distro == "fedora":
+        try:
+            from .fork_builder import is_immutable_distro
+
+            if is_immutable_distro():
+                return f"sudo rpm-ostree install {fedora_pkgs} && sudo systemctl reboot"
+        except Exception:
+            pass
         return f"sudo dnf install {fedora_pkgs}"
     if distro == "debian":
         return f"sudo apt install {deb_pkgs}"
@@ -394,6 +401,55 @@ def _check_slimevr(cfg: AppConfig) -> CheckResult:
     )
 
 
+def _check_build_deps(cfg: AppConfig) -> CheckResult:
+    components: list[str] = []
+    if cfg.wivrn_build_mode == "patched":
+        components.append("wivrn")
+    if cfg.wayvr_build_mode in ("patched", "stock"):
+        components.append("wayvr")
+    if cfg.vrcx_mode == "build_src":
+        components.append("vrcx0")
+    if not components:
+        return CheckResult(
+            check_id="build_deps",
+            title="Source Build Packages",
+            status="ok",
+            summary="No source builds selected",
+            detail="Nothing to compile: WiVRn/WayVR will be left as they are.",
+        )
+
+    from .fork_builder import build_deps_supported, find_missing_build_deps, is_immutable_distro
+
+    distro = detect_distro_id()
+    if not build_deps_supported(distro):
+        return CheckResult(
+            check_id="build_deps",
+            title="Source Build Packages",
+            status="warn",
+            summary=f"Automatic package check is unavailable on {distro}",
+            detail="See the README section 'System Build Dependencies' for the package list. The build will fail with a cmake error when a package is missing.",
+        )
+    missing, hint = find_missing_build_deps(tuple(components), distro)
+    if not missing:
+        return CheckResult(
+            check_id="build_deps",
+            title="Source Build Packages",
+            status="ok",
+            summary="All build packages found",
+            detail="WiVRn/WayVR source builds have the required headers, tools and CMake modules.",
+        )
+    immutable = is_immutable_distro()
+    note = " Immutable system: install with rpm-ostree and reboot." if immutable else ""
+    return CheckResult(
+        check_id="build_deps",
+        title="Source Build Packages",
+        status="warn",
+        summary=f"Missing {len(missing)} package(s) for source builds",
+        detail="Missing: " + ", ".join(missing) + note,
+        command_hint=hint,
+    )
+
+
 def run_preflight_checks(cfg: AppConfig) -> list[CheckResult]:
     """Run all environment readiness checks cleanly across Intel/AMD CPUs and NVIDIA/AMD GPUs."""
     distro = detect_distro_id()
@@ -406,6 +462,7 @@ def run_preflight_checks(cfg: AppConfig) -> list[CheckResult]:
         _check_gpu_and_hmd(distro),
         _check_wivrn_hook(),
         _check_steam_vr(),
+        _check_build_deps(cfg),
     ]
 
 

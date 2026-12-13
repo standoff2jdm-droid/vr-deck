@@ -34,7 +34,16 @@ Friendly desktop control deck, **first-run auto-installer**, VR session launcher
 - **Run at login** — optional XDG autostart entry that starts VR Deck minimised in the system tray.
 - **Crash-safe config** — hand-edited `config.json` values are normalised and clamped instead of breaking the app.
 
-### What's new in 0.2.0
+### What's new in 0.3.0
+
+- **Guided four-step Setup Wizard** on first launch: language → components → heart rate (with BLE scan and live test) → system check and install. Reopen it any time from `Getting Started` or the tray menu.
+- **Build dependency detection on Fedora-family systems** (Fedora, Bazzite, Nobara via `ID_LIKE`) with correct `dnf` package names, plus immutable-system guidance (`rpm-ostree` + reboot).
+- **Install build packages from the app** via `pkexec` on Arch/Debian/Fedora, with a “copy the command” fallback.
+- **Understandable build errors**: the last `cmake`/`cargo`/`npm` lines are shown instead of a bare “build failed”.
+- **`packaging/install.sh` rewritten**: verifies Python ≥ 3.10, `venv`, PySide6 and git, prints distro-specific fixes, recreates broken environments, and checks `vr-deck --version` at the end. `packaging/uninstall.sh` added.
+- `Getting Started` is now a clean dashboard with sorted checks and a copy button for every suggested command; manual setup moved under “Advanced manual setup”.
+
+### Previous: 0.2.0
 
 - Safer config loading (string booleans, port/interval clamps, MAC/Auth Key normalisation).
 - Graceful OSC send errors with a single clear log line instead of a dead bridge thread.
@@ -58,6 +67,8 @@ Friendly desktop control deck, **first-run auto-installer**, VR session launcher
 
 ## Installation
 
+Requirements: Linux, Python 3.10+ with `venv`/`ensurepip`, and `git`.
+
 ```bash
 git clone https://github.com/standoff2jdm-droid/vr-deck.git
 cd vr-deck
@@ -65,11 +76,25 @@ cd vr-deck
 vr-deck
 ```
 
-*(On Arch Linux with `pyside6`, `install.sh` reuses system Qt 6 automatically via `--system-site-packages`.)*
+The installer creates an isolated virtual environment in
+`~/.local/share/vr-deck-venv`, installs the app, adds `~/.local/bin/vr-deck`
+and a desktop entry, then verifies the install with `vr-deck --version`.
+If something is missing it prints the exact command for your distribution.
+
+- Rebuild a broken environment: `./packaging/install.sh --recreate`
+- Remove everything: `./packaging/uninstall.sh` (`--purge` also deletes settings)
+
+*(On Arch Linux with `pyside6` installed, the installer reuses system Qt 6
+automatically via `--system-site-packages`, so no large PySide6 download is
+needed.)*
 
 ### System Build Dependencies (Patched WiVRn & WayVR)
 
-Before running the **Getting Started** source build on **Arch Linux** (the installer also auto-detects missing packages and prints the exact command):
+The app detects missing build packages **before** compiling and can install
+them with one click (or shows a copyable command). The lists below are the
+full manual sets.
+
+**Arch Linux:**
 
 ```bash
 sudo pacman -S --needed base-devel git cmake ninja pkgconf \
@@ -82,7 +107,26 @@ sudo pacman -S --needed base-devel git cmake ninja pkgconf \
   clang libxkbcommon libxkbcommon-x11 openxr openvr dav1d alsa-lib fontconfig libinput xwayland-satellite
 ```
 
-*(For WayVR also install `rust` or `rustup` if `cargo` is not installed yet.)*
+**Fedora / Bazzite / Nobara:**
+
+```bash
+sudo dnf install @development-tools git cmake ninja-build pkgconf-pkg-config \
+  vulkan-headers vulkan-loader-devel glslang shaderc glib2-devel gettext \
+  openssl-devel boost-devel ffmpeg-free-devel libdrm-devel libva-devel x264-devel \
+  avahi-devel eigen3-devel nlohmann-json-devel cli11-devel libnotify-devel \
+  librsvg2-devel libarchive-devel libpng-devel pipewire-devel systemd-devel \
+  hidapi-devel libusbx-devel libxcb-devel libX11-devel libXext-devel libXrandr-devel \
+  wayland-devel mesa-libEGL-devel qt6-qtbase-devel qt6-qtdeclarative-devel \
+  kf6-kirigami-devel kf6-kirigami-addons kf6-ki18n-devel kf6-kcoreaddons-devel \
+  kf6-qqc2-desktop-style kf6-kiconthemes-devel qcoro-qt6-devel \
+  clang libxkbcommon-devel libxkbcommon-x11-devel openxr-devel openvr-devel \
+  dav1d-devel alsa-lib-devel fontconfig-devel libinput-devel
+```
+
+On immutable systems (Bazzite, Silverblue, Kinoite) replace `dnf install`
+with `rpm-ostree install ...` and reboot.
+
+*(For WayVR also install `rust`/`cargo` if it is not present yet.)*
 
 ---
 
@@ -108,6 +152,9 @@ vr-deck session-hook             # used by WiVRn on headset connect
 
 ## Troubleshooting
 
+- **`./packaging/install.sh` stops with an error** — the message names the missing piece and prints the exact package command. Re-run `./packaging/install.sh --recreate` after installing Python `venv` support or PySide6.
+- **The wizard is gone / want to change components** — open `Getting Started` → **Open Setup Wizard**, or the tray menu → **Setup Wizard...**.
+- **Build fails with a cmake/npm message** — the app now shows the last lines of the real output. Most often a build package is missing; open the wizard's last step and click **Install dependencies** (or copy the command).
 - **No heart rate / `--` in the HR card** — run the built-in BLE scan, make sure the band is on the wrist, and disable Bluetooth on the phone while the band is paired to the PC. Mi Band 7 also needs the 32-hex Auth Key.
 - **OSC test fails** — check the target in `OSC & Telemetry` (default `127.0.0.1:9000`) and enable OSC in VRChat. The test sends `chatbox/input` and `avatar/parameters/HR`.
 - **VRChat parameters do not move** — confirm the avatar exposes `HR`, `isHRConnected`, `HMDBattery`, `CPULoad`, and `GPULoad` (or disable the unused groups).

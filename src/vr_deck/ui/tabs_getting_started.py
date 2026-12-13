@@ -1,11 +1,9 @@
 """First-Run Auto-Setup Wizard (WiVRn/WayVR/VRCX-0/Watches) & System Readiness tab."""
 from __future__ import annotations
 
-import asyncio
-import threading
 from typing import Callable
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -16,6 +14,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -25,109 +24,11 @@ from PySide6.QtWidgets import (
 
 from ..config import AppConfig, normalize_hex_key
 from ..diagnostics import build_diagnostics_report
-from ..fork_builder import run_auto_setup
+from ..fork_builder import build_deps_supported, find_missing_build_deps, is_immutable_distro
 from ..i18n import detect_language, tr
-from miband7_ble_hr import scan_ble_hr_devices, test_hr_sensor_once
-from ..preflight import CheckResult, detect_gpu_vendor, run_preflight_checks
-from ..vr_session import stop_external_osc_units
+from ..preflight import CheckResult
 from .widgets import StatusPill
-
-
-class _PreflightWorker(QThread):
-    results_ready = Signal(list, str)
-
-    def __init__(self, cfg: AppConfig, gpu_vendor: str, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.cfg = cfg
-        self.gpu_vendor = gpu_vendor
-
-    def run(self) -> None:
-        try:
-            gpu = self.gpu_vendor or detect_gpu_vendor().upper()
-            res = run_preflight_checks(self.cfg)
-            self.results_ready.emit(res, gpu)
-        except Exception:
-            self.results_ready.emit([], "UNKNOWN")
-
-
-class _SetupWorker(QThread):
-    log_line = Signal(str)
-    done = Signal(bool, str)
-
-    def __init__(
-        self,
-        cfg: AppConfig,
-        do_wivrn: bool,
-        do_wayvr: bool,
-        do_vrcx: bool,
-        do_slimevr: bool,
-        do_rapl: bool,
-        do_hook: bool,
-        parent: QWidget | None = None,
-    ) -> None:
-        super().__init__(parent)
-        self.cfg = cfg
-        self.do_wivrn = do_wivrn
-        self.do_wayvr = do_wayvr
-        self.do_vrcx = do_vrcx
-        self.do_slimevr = do_slimevr
-        self.do_rapl = do_rapl
-        self.do_hook = do_hook
-        self.stop_ev = threading.Event()
-
-    def run(self) -> None:
-        try:
-            ok, msg = run_auto_setup(
-                self.cfg,
-                do_wivrn=self.do_wivrn,
-                do_wayvr=self.do_wayvr,
-                do_vrcx=self.do_vrcx,
-                do_slimevr=self.do_slimevr,
-                do_rapl=self.do_rapl,
-                do_hook=self.do_hook,
-                log_cb=self.log_line.emit,
-                stop_ev=self.stop_ev,
-            )
-            self.done.emit(ok, msg)
-        except Exception as exc:
-            self.done.emit(False, str(exc))
-
-
-class _WizardBleScanThread(QThread):
-    finished_scan = Signal(list, str)
-
-    def run(self) -> None:
-        try:
-            self.finished_scan.emit(asyncio.run(scan_ble_hr_devices(timeout=6.0)), "")
-        except Exception as exc:
-            self.finished_scan.emit([], str(exc))
-
-
-class _WizardTestThread(QThread):
-    progress = Signal(str)
-    finished_test = Signal(bool, str)
-
-    def __init__(self, source: str, mac: str, auth_key: str, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.source = source
-        self.mac = mac
-        self.auth_key = auth_key
-
-    def run(self) -> None:
-        try:
-            stop_external_osc_units()
-            ok, msg = asyncio.run(
-                test_hr_sensor_once(
-                    self.source,
-                    self.mac,
-                    self.auth_key,
-                    timeout_sec=25.0,
-                    progress_cb=self.progress.emit,
-                )
-            )
-            self.finished_test.emit(ok, msg)
-        except Exception as exc:
-            self.finished_test.emit(False, str(exc))
+from .workers import BleScanThread, HrTestThread, PreflightWorker, SetupWorker, plan_components
 
 
 class GettingStartedTab(QWidget):
@@ -141,6 +42,7 @@ class GettingStartedTab(QWidget):
         on_log: Callable[[str], None],
         on_sync_osc_ui: Callable[[], None],
         on_pause_osc: Callable[[], None],
+        on_open_wizard: Callable[[], None],
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -150,11 +52,12 @@ class GettingStartedTab(QWidget):
         self._on_log = on_log
         self._on_sync_osc_ui = on_sync_osc_ui
         self._on_pause_osc = on_pause_osc
+        self._on_open_wizard = on_open_wizard
 
-        self._worker: _SetupWorker | None = None
-        self._scan_thread: _WizardBleScanThread | None = None
-        self._test_thread: _WizardTestThread | None = None
-        self._preflight_thread: _PreflightWorker | None = None
+        self._worker: SetupWorker | None = None
+        self._scan_thread: BleScanThread | None = None
+        self._test_thread: HrTestThread | None = None
+        self._preflight_thread: PreflightWorker | None = None
         self._preflight_pending = False
         self._shutting_down = False
         self._last_results: list[CheckResult] = []
@@ -203,6 +106,10 @@ class GettingStartedTab(QWidget):
         self.chk_complete.toggled.connect(self._toggle_completed)
         h_layout.addWidget(self.chk_complete)
 
+        self.btn_wizard = QPushButton()
+        self.btn_wizard.setObjectName("Primary")
+        self.btn_wizard.clicked.connect(self._on_open_wizard)
+        h_layout.addWidget(self.btn_wizard)
         self.btn_refresh = QPushButton()
         self.btn_refresh.clicked.connect(self.refresh_checks)
         h_layout.addWidget(self.btn_refresh)
@@ -211,7 +118,12 @@ class GettingStartedTab(QWidget):
         h_layout.addWidget(self.btn_diag)
         root.addWidget(header)
 
-        # Group 1: Components & Auto-Installer
+        self.btn_advanced = QPushButton()
+        self.btn_advanced.setCheckable(True)
+        self.btn_advanced.toggled.connect(self._toggle_advanced)
+        root.addWidget(self.btn_advanced, 0, Qt.AlignmentFlag.AlignLeft)
+
+        # Group 1: Components & Auto-Installer (optional manual path)
         self.stack_box = QGroupBox()
         s_form = QFormLayout(self.stack_box)
         s_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
@@ -352,6 +264,8 @@ class GettingStartedTab(QWidget):
         hr_v.addWidget(self.hr_form_wrap)
         hr_v.addWidget(self.lbl_hr_test_status)
         root.addWidget(self.hr_box)
+        self.hr_box.setVisible(False)
+        self.stack_box.setVisible(False)
 
         # Install Action Row + Compact Console
         act_row = QHBoxLayout()
@@ -398,8 +312,10 @@ class GettingStartedTab(QWidget):
         self.lbl_title.setText(tr(lang, "gs.title"))
         self.lbl_subtitle.setText(tr(lang, "gs.subtitle"))
         self.chk_complete.setText(tr(lang, "gs.hide_startup"))
+        self.btn_wizard.setText(tr(lang, "gs.open_wizard"))
         self.btn_refresh.setText(tr(lang, "gs.recheck"))
         self.btn_diag.setText(tr(lang, "gs.copy_diag"))
+        self.btn_advanced.setText(tr(lang, "gs.advanced_hide" if self.btn_advanced.isChecked() else "gs.advanced"))
         self.stack_box.setTitle(tr(lang, "gs.stack_group"))
         self.lbl_wivrn.setText(tr(lang, "gs.wivrn_lbl"))
         self.cmb_wivrn_mode.setItemText(0, tr(lang, "gs.wivrn_patched"))
@@ -457,6 +373,17 @@ class GettingStartedTab(QWidget):
         for w in (self.lbl_tok_row, self.ed_pulsoid):
             w.setVisible(is_pulsoid)
 
+    def _toggle_advanced(self, checked: bool) -> None:
+        self.stack_box.setVisible(checked)
+        self.hr_box.setVisible(checked)
+        self.btn_install_all.setVisible(checked)
+        running = self._worker is not None and self._worker.isRunning()
+        self.btn_cancel.setVisible(checked and running)
+        self.install_console.setVisible(checked and bool(self.install_console.toPlainText()))
+        self.btn_advanced.setText(
+            tr(self._lang(), "gs.advanced_hide" if checked else "gs.advanced")
+        )
+
     def _toggle_completed(self, checked: bool) -> None:
         cfg = self._get_config()
         cfg.onboarding_completed = checked
@@ -505,7 +432,7 @@ class GettingStartedTab(QWidget):
             return
         self.btn_scan_ble.setEnabled(False)
         self.btn_scan_ble.setText(tr(self._lang(), "gs.scanning"))
-        self._scan_thread = _WizardBleScanThread(self)
+        self._scan_thread = BleScanThread(self)
         self._scan_thread.finished_scan.connect(self._on_scan_done)
         self._scan_thread.start()
 
@@ -545,7 +472,7 @@ class GettingStartedTab(QWidget):
         self.btn_test_hr.setText(tr(lang, "gs.testing"))
         self.lbl_hr_test_status.setStyleSheet("color: #94a3b8;")
         self.lbl_hr_test_status.setText(tr(lang, "gs.hr_test_wait"))
-        self._test_thread = _WizardTestThread(src, mac, cfg.miband7_auth_key, self)
+        self._test_thread = HrTestThread(src, mac, cfg.miband7_auth_key, self)
         self._test_thread.progress.connect(lambda m: self.lbl_hr_test_status.setText(m))
         self._test_thread.finished_test.connect(self._on_hr_test_done)
         self._test_thread.start()
@@ -563,18 +490,44 @@ class GettingStartedTab(QWidget):
         if self._worker is not None and self._worker.isRunning():
             return
         cfg = self._save_wizard_choices()
+        do_wivrn = self.chk_do_wivrn.isChecked()
+        do_wayvr = self.chk_do_wayvr.isChecked()
+        auto_deps = False
+        components = plan_components(cfg, do_wivrn, do_wayvr)
+        if components:
+            missing, hint = find_missing_build_deps(components)
+            if missing:
+                lang = self._lang()
+                if not build_deps_supported() or is_immutable_distro():
+                    QMessageBox.warning(
+                        self,
+                        tr(lang, "wiz.deps_title"),
+                        tr(lang, "wiz.ask_deps_manual", cmd=hint),
+                    )
+                    return
+                answer = QMessageBox.question(
+                    self,
+                    tr(lang, "wiz.ask_deps_title"),
+                    tr(lang, "wiz.ask_deps", pkgs=", ".join(missing)),
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes,
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+                auto_deps = True
         self.install_console.setVisible(True)
         self.install_console.clear()
         self.btn_install_all.setEnabled(False)
         self.btn_cancel.setVisible(True)
-        self._worker = _SetupWorker(
+        self._worker = SetupWorker(
             cfg,
-            do_wivrn=self.chk_do_wivrn.isChecked(),
-            do_wayvr=self.chk_do_wayvr.isChecked(),
+            do_wivrn=do_wivrn,
+            do_wayvr=do_wayvr,
             do_vrcx=(cfg.vrcx_mode != "skip"),
             do_slimevr=(cfg.slimevr_mode != "skip"),
             do_rapl=self.chk_rapl.isChecked(),
             do_hook=self.chk_hook.isChecked(),
+            auto_install_deps=auto_deps,
             parent=self,
         )
         self._worker.log_line.connect(self._append_setup_log)
@@ -622,7 +575,7 @@ class GettingStartedTab(QWidget):
             return
         self._preflight_pending = False
         self.btn_refresh.setEnabled(False)
-        self._preflight_thread = _PreflightWorker(self._get_config(), self._gpu_vendor, self)
+        self._preflight_thread = PreflightWorker(self._get_config(), self._gpu_vendor, self)
         self._preflight_thread.setObjectName("PreflightWorker")
         self._preflight_thread.results_ready.connect(self._on_checks_ready)
         self._preflight_thread.start()
@@ -648,7 +601,8 @@ class GettingStartedTab(QWidget):
         )
 
         badge_keys = {"ok": "gs.status_ok", "warn": "gs.status_warn", "error": "gs.status_error"}
-        for res in results:
+        order = {"error": 0, "warn": 1, "ok": 2}
+        for res in sorted(results, key=lambda r: order.get(r.status, 3)):
             card = QFrame()
             card.setObjectName("Card")
             row = QHBoxLayout(card)
@@ -670,6 +624,10 @@ class GettingStartedTab(QWidget):
             col.addWidget(head)
             col.addWidget(detail)
             if res.command_hint:
+                cmd_wrap = QWidget()
+                cmd_row = QHBoxLayout(cmd_wrap)
+                cmd_row.setContentsMargins(0, 0, 0, 0)
+                cmd_row.setSpacing(6)
                 cmd = QLabel(res.command_hint)
                 cmd.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
                 cmd.setWordWrap(True)
@@ -677,7 +635,13 @@ class GettingStartedTab(QWidget):
                     "background: #0b0e14; color: #7dd3fc; border: 1px solid #262c36; "
                     "border-radius: 5px; padding: 4px 8px; font-family: monospace; font-size: 11px;"
                 )
-                col.addWidget(cmd)
+                btn_copy = QPushButton(tr(lang, "gs.copy_cmd"))
+                btn_copy.clicked.connect(
+                    lambda _=False, text=res.command_hint: QApplication.clipboard().setText(text)
+                )
+                cmd_row.addWidget(cmd, 1)
+                cmd_row.addWidget(btn_copy, 0, Qt.AlignmentFlag.AlignTop)
+                col.addWidget(cmd_wrap)
             row.addLayout(col, 1)
 
             if res.action_id and res.action_label:

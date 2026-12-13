@@ -107,6 +107,82 @@ _BUILD_DEPS_BY_COMPONENT = {
     "vrcx0": _VRCX0_BUILD_DEPS,
 }
 
+# Arch package name -> Fedora package name (only where they differ).
+# Fedora covers Bazzite/Nobara/Ultramarine through ID_LIKE=fedora.
+_FEDORA_PKG_OVERRIDES: dict[str, str] = {
+    "ninja": "ninja-build",
+    "pkgconf": "pkgconf-pkg-config",
+    "vulkan-icd-loader": "vulkan-loader-devel",
+    "openssl": "openssl-devel",
+    "ffmpeg": "ffmpeg-free-devel",
+    "libdrm": "libdrm-devel",
+    "x264": "x264-devel",
+    "avahi": "avahi-devel",
+    "libnotify": "libnotify-devel",
+    "librsvg": "librsvg2-devel",
+    "libarchive": "libarchive-devel",
+    "libpng": "libpng-devel",
+    "libpipewire": "pipewire-devel",
+    "systemd-libs": "systemd-devel",
+    "hidapi": "hidapi-devel",
+    "libusb": "libusbx-devel",
+    "libva": "libva-devel",
+    "libxcb": "libxcb-devel",
+    "libx11": "libX11-devel",
+    "libglvnd": "mesa-libEGL-devel",
+    "boost": "boost-devel",
+    "eigen": "eigen3-devel",
+    "nlohmann-json": "nlohmann-json-devel",
+    "cli11": "cli11-devel",
+    "qcoro": "qcoro-qt6-devel",
+    "kirigami": "kf6-kirigami-devel",
+    "ki18n": "kf6-ki18n-devel",
+    "kcoreaddons": "kf6-kcoreaddons-devel",
+    "qqc2-desktop-style": "kf6-qqc2-desktop-style",
+    "kiconthemes": "kf6-kiconthemes-devel",
+    "qt6-base": "qt6-qtbase-devel",
+    "qt6-declarative": "qt6-qtdeclarative-devel",
+    "kirigami-addons": "kf6-kirigami-addons",
+    "rust": "rust",
+    "clang": "clang",
+    "shaderc": "glslc",
+    "libxkbcommon": "libxkbcommon-devel",
+    "libxkbcommon-x11": "libxkbcommon-x11-devel",
+    "dbus": "dbus-devel",
+    "openxr": "openxr-devel",
+    "openvr": "openvr-devel",
+    "dav1d": "dav1d-devel",
+    "alsa-lib": "alsa-lib-devel",
+    "fontconfig": "fontconfig-devel",
+    "libinput": "libinput-devel",
+    "libxrandr": "libXrandr-devel",
+    "libxext": "libXext-devel",
+    "wayland": "wayland-devel",
+    "nodejs": "nodejs",
+    "npm": "npm",
+    "webkit2gtk-4.1": "webkit2gtk4.1-devel",
+    "gtk3": "gtk3-devel",
+    "libayatana-appindicator": "libayatana-appindicator-gtk3-devel",
+}
+
+
+def is_immutable_distro() -> bool:
+    """True on rpm-ostree/bootc systems (Bazzite, Silverblue, Kinoite...)."""
+    return Path("/run/ostree-booted").exists()
+
+
+def build_deps_supported(distro: Optional[str] = None) -> bool:
+    """Whether we know the package names for this distribution."""
+    return (distro or detect_distro_id()) in ("arch", "debian", "fedora")
+
+
+def _pkg_for_distro(distro: str, arch_pkg: str, deb_pkg: str) -> str:
+    if distro == "arch":
+        return arch_pkg
+    if distro == "debian":
+        return deb_pkg
+    return _FEDORA_PKG_OVERRIDES.get(arch_pkg, arch_pkg)
+
 
 def _pkg_config_exists(mod: str) -> bool:
     if not shutil.which("pkg-config"):
@@ -154,22 +230,72 @@ def _dep_present(kind: str, key: str) -> bool:
 def find_missing_build_deps(components: str | tuple[str, ...], distro: Optional[str] = None) -> tuple[list[str], str]:
     """Return (missing_packages, install_command_hint) for 'wivrn', 'wayvr', or both."""
     dist = distro or detect_distro_id()
-    if dist not in ("arch", "debian") or os.environ.get("CMAKE_PREFIX_PATH"):
+    if not build_deps_supported(dist) or os.environ.get("CMAKE_PREFIX_PATH"):
         return [], ""
     names = (components,) if isinstance(components, str) else components
-    pkg_idx = 2 if dist == "arch" else 3
     missing: list[str] = []
     for name in names:
         table = _BUILD_DEPS_BY_COMPONENT.get(name, ())
         for kind, key, arch_pkg, deb_pkg in table:
             if not _dep_present(kind, key):
-                pkg = arch_pkg if pkg_idx == 2 else deb_pkg
+                pkg = _pkg_for_distro(dist, arch_pkg, deb_pkg)
                 if pkg not in missing:
                     missing.append(pkg)
     if not missing:
         return [], ""
     joined = " ".join(missing)
-    return missing, _pkg_hint(dist, joined, joined, joined)
+    hint = _pkg_hint(dist, joined, joined, joined)
+    if dist == "fedora" and is_immutable_distro():
+        hint = f"sudo rpm-ostree install {joined} && sudo systemctl reboot"
+    return missing, hint
+
+
+def install_build_deps(
+    components: str | tuple[str, ...],
+    log_cb: Callable[[str], None],
+    stop_ev: Optional[threading.Event] = None,
+) -> tuple[bool, str]:
+    """Install missing build packages with the distro package manager (via pkexec)."""
+    dist = detect_distro_id()
+    missing, hint = find_missing_build_deps(components, dist)
+    if not missing:
+        if not build_deps_supported(dist):
+            return True, "Automatic package checks are not available on this distribution; see the README for build packages."
+        return True, "All build dependencies are already installed."
+    if is_immutable_distro():
+        return False, f"Immutable system detected. Install the packages, then reboot:\n{hint}"
+    if not build_deps_supported(dist):
+        return False, f"Automatic installation is not available on {dist}. Install manually:\n{hint}"
+    if not shutil.which("pkexec"):
+        return False, f"pkexec is not installed. Run this command manually:\n{hint}"
+    if dist == "arch":
+        cmd = ["pkexec", "pacman", "-S", "--needed", "--noconfirm", *missing]
+    elif dist == "debian":
+        cmd = [
+            "pkexec",
+            "env",
+            "DEBIAN_FRONTEND=noninteractive",
+            "apt-get",
+            "install",
+            "-y",
+            "--no-install-recommends",
+            *missing,
+        ]
+    else:
+        cmd = ["pkexec", "dnf", "install", "-y", *missing]
+
+    log_cb(f"[deps] installing {len(missing)} package(s): {' '.join(missing)}")
+    tail: list[str] = []
+    rc = _run_stream(cmd, None, log_cb, stop_ev, tail=tail)
+    if rc != 0:
+        return False, (
+            f"Package installation failed (exit {rc}).{_tail_hint(tail)}\n"
+            f"Run this command manually:\n{hint}"
+        )
+    remaining, _ = find_missing_build_deps(components, dist)
+    if remaining:
+        return False, f"Still missing after installation: {', '.join(remaining)}"
+    return True, "Build dependencies installed."
 
 
 def _require_build_deps(components: tuple[str, ...], log_cb: Callable[[str], None]) -> tuple[bool, str]:
@@ -205,6 +331,7 @@ def _run_stream(
     cwd: Optional[Path],
     log_cb: Callable[[str], None],
     stop_ev: Optional[threading.Event] = None,
+    tail: Optional[list[str]] = None,
 ) -> int:
     log_cb(f"$ {' '.join(cmd)}")
     env = dict(os.environ)
@@ -213,23 +340,45 @@ def _run_stream(
     env.setdefault("CMAKE_POLICY_VERSION_MINIMUM", "3.5")
     if Path("/usr/lib/libshaderc_combined.a").exists() or Path("/usr/lib/libshaderc_shared.so").exists():
         env.setdefault("SHADERC_LIB_DIR", "/usr/lib")
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(cwd) if cwd else None,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-    )
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(cwd) if cwd else None,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+    except OSError as exc:
+        msg = f"cannot execute {cmd[0]}: {exc}"
+        log_cb(f"[error] {msg}")
+        if tail is not None:
+            tail.append(msg)
+        return 127
     assert proc.stdout is not None
     for line in proc.stdout:
-        log_cb(line.rstrip("\r\n"))
+        clean = line.rstrip("\r\n")
+        log_cb(clean)
+        if tail is not None:
+            tail.append(clean)
+            if len(tail) > 60:
+                del tail[: len(tail) - 60]
         if stop_ev is not None and stop_ev.is_set():
             proc.terminate()
             proc.wait(timeout=5)
             return -1
     return proc.wait()
+
+
+def _tail_hint(tail: Optional[list[str]], lines: int = 8) -> str:
+    """Format the last build lines so GUI errors show the real cause."""
+    if not tail:
+        return ""
+    picked = [ln for ln in tail[-lines:] if ln.strip()]
+    if not picked:
+        return ""
+    return "\nLast output:\n  " + "\n  ".join(picked)
 
 
 def _clone_or_update(
@@ -328,16 +477,22 @@ def install_wayvr(
                 return False, "Failed to apply WayVR patches"
 
     log_cb("[wayvr] Cargo fetching & compiling (first build fetches ~530 MB ValveSoftware/openvr.git; wait a few minutes)...")
-    if _run_stream(["cargo", "build", "--release", "--all-features"], repo_dir, log_cb, stop_ev) != 0:
-        return False, "WayVR cargo build failed"
+    tail: list[str] = []
+    if _run_stream(["cargo", "build", "--release", "--all-features"], repo_dir, log_cb, stop_ev, tail=tail) != 0:
+        return False, "WayVR cargo build failed." + _tail_hint(tail)
 
     built = repo_dir / "target" / "release" / "wayvr"
+    if not built.is_file():
+        return False, f"WayVR build finished but the binary is missing at {built}"
     dest = Path(os.path.expanduser(cfg.wayvr_bin))
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".tmp")
-    shutil.copy2(built, tmp)
-    os.chmod(tmp, 0o755)
-    tmp.replace(dest)
+    try:
+        shutil.copy2(built, tmp)
+        os.chmod(tmp, 0o755)
+        tmp.replace(dest)
+    except OSError as exc:
+        return False, f"Cannot install WayVR to {dest}: {exc}"
     log_cb(f"[wayvr] installed -> {dest}")
     return True, str(dest)
 
@@ -382,6 +537,7 @@ def install_wivrn(
         (build_dir / "CMakeCache.txt").unlink(missing_ok=True)
         shutil.rmtree(build_dir / "CMakeFiles", ignore_errors=True)
     prefix = Path.home() / ".local"
+    tail: list[str] = []
     rc = _run_stream(
         [
             "cmake",
@@ -405,13 +561,16 @@ def install_wivrn(
         repo_dir,
         log_cb,
         stop_ev,
+        tail=tail,
     )
     if rc != 0:
-        return False, "WiVRn cmake configure failed"
-    if _run_stream(["cmake", "--build", str(build_dir)], repo_dir, log_cb, stop_ev) != 0:
-        return False, "WiVRn cmake build failed"
-    if _run_stream(["cmake", "--install", str(build_dir)], repo_dir, log_cb, stop_ev) != 0:
-        return False, "WiVRn cmake install failed"
+        return False, "WiVRn cmake configure failed." + _tail_hint(tail)
+    tail = []
+    if _run_stream(["cmake", "--build", str(build_dir)], repo_dir, log_cb, stop_ev, tail=tail) != 0:
+        return False, "WiVRn cmake build failed." + _tail_hint(tail)
+    tail = []
+    if _run_stream(["cmake", "--install", str(build_dir)], repo_dir, log_cb, stop_ev, tail=tail) != 0:
+        return False, "WiVRn cmake install failed." + _tail_hint(tail)
     return True, f"Installed patched WiVRn into {prefix}"
 
 
@@ -450,9 +609,10 @@ def install_vrcx0(
         return False, msg_rust
 
     log_cb(f"[vrcx-0] building from {src_dir} (Cargo compiles silently for 1-2 min after generate-third-party-licenses.ts)...")
+    tail: list[str] = []
     if not (src_dir / "node_modules").exists():
-        if _run_stream(["npm", "ci"], src_dir, log_cb, stop_ev) != 0:
-            return False, "VRCX-0 npm ci failed"
+        if _run_stream(["npm", "ci"], src_dir, log_cb, stop_ev, tail=tail) != 0:
+            return False, "VRCX-0 npm ci failed." + _tail_hint(tail)
     env_cmd = [
         "env",
         "VRCX_0_DISABLE_UPDATE_CHECK=1",
@@ -466,16 +626,20 @@ def install_vrcx0(
         "--config",
         "src-tauri/tauri.linux.conf.json",
     ]
-    if _run_stream(env_cmd, src_dir, log_cb, stop_ev) != 0:
-        return False, "VRCX-0 tauri:build failed"
+    tail = []
+    if _run_stream(env_cmd, src_dir, log_cb, stop_ev, tail=tail) != 0:
+        return False, "VRCX-0 tauri:build failed." + _tail_hint(tail)
 
     built = src_dir / "target" / "release" / "vrcx-0"
     if not built.is_file():
         return False, f"Built vrcx-0 binary not found at {built}"
     dest = Path.home() / ".local" / "bin" / "vrcx-0"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(built, dest)
-    os.chmod(dest, 0o755)
+    try:
+        shutil.copy2(built, dest)
+        os.chmod(dest, 0o755)
+    except OSError as exc:
+        return False, f"Cannot install VRCX-0 to {dest}: {exc}"
     cfg.companion_cmd = str(dest)
     return True, str(dest)
 
@@ -585,6 +749,7 @@ def run_auto_setup(
     do_hook: bool,
     log_cb: Callable[[str], None],
     stop_ev: Optional[threading.Event] = None,
+    auto_install_deps: bool = False,
 ) -> tuple[bool, str]:
     """Execute the Getting Started one-click setup plan cleanly in sequence."""
     needed_builds: list[str] = []
@@ -597,7 +762,12 @@ def run_auto_setup(
     if needed_builds:
         ok_deps, msg_deps = _require_build_deps(tuple(needed_builds), log_cb)
         if not ok_deps:
-            return False, msg_deps
+            if not auto_install_deps:
+                return False, msg_deps
+            ok_inst, msg_inst = install_build_deps(tuple(needed_builds), log_cb, stop_ev)
+            log_cb(f"[deps] {msg_inst}")
+            if not ok_inst:
+                return False, msg_inst
 
     if do_rapl:
         ok, msg = apply_rapl_permission_fix()

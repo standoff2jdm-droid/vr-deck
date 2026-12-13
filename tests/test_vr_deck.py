@@ -6,6 +6,7 @@ import math
 import os
 import struct
 import subprocess
+import sys
 
 from vr_deck.cli import parse_host_port
 from vr_deck.config import (
@@ -18,9 +19,11 @@ from vr_deck.config import (
 )
 from vr_deck.diagnostics import build_diagnostics_report
 from vr_deck.fork_builder import (
+    build_deps_supported,
     find_missing_build_deps,
     get_bundled_wayvr_patches,
     get_bundled_wivrn_patches,
+    install_build_deps,
     install_slimevr,
     install_wivrn,
 )
@@ -291,6 +294,91 @@ def test_gui_main_window_bilingual_smoke(monkeypatch, tmp_path):
     os.environ.pop("QT_QPA_PLATFORM", None)
 
 
+def test_fedora_build_deps_and_unsupported_distro(monkeypatch):
+    import vr_deck.fork_builder as fb
+
+    monkeypatch.setattr(fb, "detect_distro_id", lambda: "fedora")
+    monkeypatch.setattr(fb, "_dep_present", lambda kind, key: (kind, key) not in {
+        ("path", "/usr/include/vulkan/vulkan.h"),
+        ("pc", "openssl"),
+    })
+    missing, hint = find_missing_build_deps("wivrn")
+    assert missing == ["vulkan-headers", "openssl-devel"]
+    assert hint == "sudo dnf install vulkan-headers openssl-devel"
+
+    monkeypatch.setattr(fb, "is_immutable_distro", lambda: True)
+    _, immutable_hint = find_missing_build_deps("wivrn")
+    assert "rpm-ostree install" in immutable_hint
+    ok, msg = install_build_deps("wivrn", lambda _m: None)
+    assert ok is False
+    assert "rpm-ostree" in msg
+
+    assert build_deps_supported("gentoo") is False
+    assert find_missing_build_deps("wivrn", distro="gentoo") == ([], "")
+
+
+def test_run_stream_tail_and_no_missing_deps(monkeypatch):
+    import vr_deck.fork_builder as fb
+
+    logs: list[str] = []
+    tail: list[str] = []
+    rc = fb._run_stream(
+        [sys.executable, "-c", "print('boom'); raise SystemExit(3)"],
+        None,
+        logs.append,
+        tail=tail,
+    )
+    assert rc == 3
+    assert "boom" in tail
+    assert "Last output:" in fb._tail_hint(tail)
+
+    monkeypatch.setattr(fb, "find_missing_build_deps", lambda *_a, **_kw: ([], ""))
+    monkeypatch.setattr(fb, "build_deps_supported", lambda *_a, **_kw: True)
+    ok, msg = install_build_deps("wivrn", lambda _m: None)
+    assert ok is True
+    assert "already installed" in msg
+
+
+def test_setup_wizard_smoke(monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QApplication
+    from vr_deck.ui.setup_wizard import SetupWizard
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    app = QApplication.instance() or QApplication([])
+    cfg = AppConfig(onboarding_completed=False)
+    saved: list[AppConfig] = []
+    wizard = SetupWizard(lambda: cfg, saved.append, lambda _m: None)
+
+    assert wizard.stack.count() == 4
+    assert wizard.cmb_wivrn.count() == 3
+    assert wizard.cmb_hr.count() == 4
+
+    wizard.cmb_lang.setCurrentIndex(1)  # English
+    assert wizard.lbl_title.text() == "VR Deck Setup"
+    assert cfg.language == "en"
+    assert saved
+
+    wizard._go_next()
+    assert wizard.stack.currentIndex() == 1
+    wizard.cmb_wivrn.setCurrentIndex(2)  # skip
+    wizard.cmb_wayvr.setCurrentIndex(2)  # skip
+    wizard._go_next()
+    assert wizard.stack.currentIndex() == 2
+    wizard.cmb_hr.setCurrentIndex(0)  # none
+    wizard._go_next()
+    assert wizard.stack.currentIndex() == 3
+    assert "compil" in wizard.lbl_deps.text().lower()
+    assert wizard.btn_next.text() == "Install selected"
+
+    wizard.retranslate("ru")
+    assert wizard.lbl_title.text() == "Настройка VR Deck"
+    wizard.shutdown()
+    wizard.deleteLater()
+    app.processEvents()
+    os.environ.pop("QT_QPA_PLATFORM", None)
+
+
 def test_parse_host_port_variants():
     assert parse_host_port("127.0.0.1:9000") == ("127.0.0.1", 9000)
     assert parse_host_port("localhost") == ("localhost", 9000)
@@ -357,7 +445,7 @@ def test_autostart_roundtrip(tmp_path, monkeypatch):
 
 def test_diagnostics_report_smoke():
     report = build_diagnostics_report(AppConfig(), run_preflight_checks(AppConfig()))
-    assert "VR Deck 0.2.0" in report
+    assert "VR Deck 0.3.0" in report
     assert "Environment checks:" in report
     assert "wivrn:" in report
 
