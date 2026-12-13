@@ -77,6 +77,7 @@ class GettingStartedTab(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         body = QWidget()
+        body.setObjectName("ScrollBody")
         root = QVBoxLayout(body)
         root.setContentsMargins(6, 4, 8, 8)
         root.setSpacing(12)
@@ -279,6 +280,7 @@ class GettingStartedTab(QWidget):
         act_row.addWidget(self.btn_install_all)
         act_row.addWidget(self.btn_cancel)
         act_row.addStretch(1)
+        self.btn_install_all.setVisible(False)
         root.addLayout(act_row)
 
         self.install_console = QPlainTextEdit()

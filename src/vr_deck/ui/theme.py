@@ -175,6 +175,10 @@ QScrollArea {
     background: transparent;
 }
 
+QWidget#ScrollBody {
+    background-color: #0d1117;
+}
+
 QCheckBox, QRadioButton {
     spacing: 8px;
 }
