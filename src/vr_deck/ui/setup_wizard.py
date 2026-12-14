@@ -453,8 +453,9 @@ class SetupWizard(QDialog):
             self.lbl_hr_status.setText(err)
             self.lbl_hr_status.show()
         elif devices:
-            self.ed_mac.setText(devices[0].address)
-            self.lbl_hr_status.setText(f"{devices[0].name} ({devices[0].address})")
+            _kind, rssi, addr, name = devices[0][0], devices[0][1], devices[0][2], devices[0][3]
+            self.ed_mac.setText(str(addr))
+            self.lbl_hr_status.setText(f"{name} ({addr}, {rssi} dBm)")
             self.lbl_hr_status.show()
         else:
             self.lbl_hr_status.setText("No Bluetooth devices found.")

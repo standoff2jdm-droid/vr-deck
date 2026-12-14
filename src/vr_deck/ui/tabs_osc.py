@@ -448,10 +448,12 @@ class OscTelemetryTab(QWidget):
             return
         self.cmb_found_ble.clear()
         for dev in devices:
-            self.cmb_found_ble.addItem(f"{dev.name} ({dev.address}, {dev.rssi} dBm)", dev.address)
+            kind, rssi, addr, name = dev[0], dev[1], dev[2], dev[3]
+            tag = "★ " if kind in ("miband7", "ble_hr") else ""
+            self.cmb_found_ble.addItem(f"{tag}{name} ({addr}, {rssi} dBm)", addr)
         if devices:
             self.cmb_found_ble.show()
-            self.ed_mac.setText(devices[0].address)
+            self.ed_mac.setText(str(devices[0][2]))
             self._save_fields()
         else:
             self.lbl_hr_feedback.setText("No Bluetooth devices found nearby.")
