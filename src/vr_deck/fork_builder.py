@@ -506,6 +506,28 @@ def install_wayvr(
     return True, str(dest)
 
 
+def _ensure_wivrn_openxr_runtime() -> str:
+    """Ensure ~/.config/openxr/1/active_runtime.json points to WiVRn's OpenXR manifest."""
+    candidates = [
+        Path.home() / ".local" / "share" / "openxr" / "1" / "openxr_wivrn.json",
+        Path("/usr/share/openxr/1/openxr_wivrn.json"),
+    ]
+    target = next((p for p in candidates if p.is_file()), None)
+    if target is None:
+        return ""
+    active = Path.home() / ".config" / "openxr" / "1" / "active_runtime.json"
+    active.parent.mkdir(parents=True, exist_ok=True)
+    if active.is_symlink() or active.exists():
+        try:
+            if active.resolve() == target.resolve():
+                return ""
+        except OSError:
+            pass
+        active.unlink(missing_ok=True)
+    active.symlink_to(target)
+    return f"Linked {active} -> {target}"
+
+
 def install_wivrn(
     mode: str,
     log_cb: Callable[[str], None],
@@ -582,6 +604,9 @@ def install_wivrn(
     tail = []
     if _run_stream(["cmake", "--install", str(build_dir)], repo_dir, log_cb, stop_ev, tail=tail) != 0:
         return False, "WiVRn cmake install failed." + _tail_hint(tail)
+    linked = _ensure_wivrn_openxr_runtime()
+    if linked:
+        log_cb(f"[openxr] {linked}")
     return True, f"Installed patched WiVRn into {prefix}"
 
 
@@ -1122,6 +1147,9 @@ def run_auto_setup(
             return False, msg
 
     if do_xrizer:
+        linked = _ensure_wivrn_openxr_runtime()
+        if linked:
+            log_cb(f"[openxr] {linked}")
         ok, msg = install_xrizer(log_cb, stop_ev)
         if not ok:
             return False, msg

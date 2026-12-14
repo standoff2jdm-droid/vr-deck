@@ -155,6 +155,8 @@ class _IpcActivateServer(QThread):
 class MainWindow(QMainWindow):
     """VR Deck top-level window hosting Home, Heart Rate & Chatbox, and Settings."""
 
+    osc_snapshot_ready = Signal(object)
+
     def __init__(self, start_osc: bool = False) -> None:
         super().__init__()
         self.cfg: AppConfig = load_config()
@@ -238,6 +240,7 @@ class MainWindow(QMainWindow):
         self._osc_timer.setInterval(750)
         self._osc_timer.timeout.connect(self._poll_osc_snapshot)
         self._osc_timer.start()
+        self.osc_snapshot_ready.connect(self._on_osc_snapshot)
 
         QTimer.singleShot(250, self.tab_home.run_checks)
         if start_osc or self.cfg.auto_start_osc:
@@ -295,13 +298,15 @@ class MainWindow(QMainWindow):
         self._update_top_pills()
 
     def _poll_osc_snapshot(self) -> None:
-        if self._engine is not None:
-            self._osc_snap = self._engine.snapshot()
-        else:
+        if self._engine is None:
             self._osc_snap = BridgeSnapshot(running=False)
-        self.tab_home.update_status(self._vr_status, self._osc_snap)
-        self.tab_osc.update_snapshot(self._osc_snap)
-        self._update_top_pills()
+            self.tab_home.update_status(self._vr_status, self._osc_snap)
+            self.tab_osc.update_snapshot(self._osc_snap)
+
+    def _on_osc_snapshot(self, snap: BridgeSnapshot) -> None:
+        self._osc_snap = snap
+        self.tab_home.update_status(self._vr_status, snap)
+        self.tab_osc.update_snapshot(snap)
 
     def _update_top_pills(self) -> None:
         pass
@@ -344,7 +349,11 @@ class MainWindow(QMainWindow):
         if enable:
             if self._engine is None:
                 stop_external_osc_units()
-                self._engine = OscBridgeEngine(self.cfg, on_log=lambda m: self._log("osc", m))
+                self._engine = OscBridgeEngine(
+                    self.cfg,
+                    on_snapshot=self.osc_snapshot_ready.emit,
+                    on_log=lambda m: self._log("osc", m),
+                )
                 self._engine.start()
         else:
             if self._engine is not None:
