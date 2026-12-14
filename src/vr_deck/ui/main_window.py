@@ -184,13 +184,6 @@ class MainWindow(QMainWindow):
         hdr.addWidget(self.lbl_brand)
         hdr.addStretch(1)
 
-        self.pill_wivrn = StatusPill("WiVRn", "muted")
-        self.pill_wayvr = StatusPill("WayVR", "muted")
-        self.pill_osc = StatusPill("OSC", "muted")
-        self.pill_hr = StatusPill("♥ --", "muted")
-        for p in (self.pill_wivrn, self.pill_wayvr, self.pill_osc, self.pill_hr):
-            hdr.addWidget(p)
-
         self.cmb_lang = QComboBox()
         self.cmb_lang.addItem("RU", "ru")
         self.cmb_lang.addItem("EN", "en")
@@ -311,16 +304,7 @@ class MainWindow(QMainWindow):
         self._update_top_pills()
 
     def _update_top_pills(self) -> None:
-        lang = self._lang
-        vr = self._vr_status
-        osc = self._osc_snap
-        self.pill_wivrn.set_state("ok" if vr.wivrn_server_active else "muted", tr(lang, "pill.wivrn_on" if vr.wivrn_server_active else "pill.wivrn_off"))
-        self.pill_wayvr.set_state("ok" if vr.wayvr_active else "muted", tr(lang, "pill.wayvr_on" if vr.wayvr_active else "pill.wayvr_off"))
-        self.pill_osc.set_state("ok" if osc.running else "muted", tr(lang, "pill.osc_live" if osc.running else "pill.osc_off"))
-        if osc.bpm > 0:
-            self.pill_hr.set_state("ok", f"♥ {osc.bpm}")
-        else:
-            self.pill_hr.set_state("muted", "♥ --")
+        pass
 
     def _on_launch_suite(self) -> None:
         cfg = self.cfg

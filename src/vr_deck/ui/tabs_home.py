@@ -46,7 +46,7 @@ class _QuickFixWorker(QThread):
             ok, msg = apply_rapl_permission_fix()
             all_ok = all_ok and ok
             msgs.append(msg)
-        if "steam_vr" in self.failed_keys:
+        if "steam" in self.failed_keys:
             ok, msg = configure_vrchat_steam_launch_options(lambda _s: None)
             all_ok = all_ok and ok
             msgs.append(msg)
@@ -246,16 +246,17 @@ class HomeTab(QWidget):
             if item.widget():
                 item.widget().deleteLater()
 
-        ok_count = sum(1 for c in self._checks if c.ok)
+        ok_count = sum(1 for c in self._checks if c.status == "ok")
         total = len(self._checks)
         self.checks_section.set_title(tr(self._lang, "home.checks_toggle", ok=ok_count, total=total))
 
         for c in self._checks:
             row = QHBoxLayout()
             row.setSpacing(8)
-            badge = StatusPill("OK" if c.ok else "!", "ok" if c.ok else "warn")
+            is_ok = c.status == "ok"
+            badge = StatusPill("OK" if is_ok else "!", "ok" if is_ok else "warn")
             badge.setFixedWidth(40)
-            lbl = QLabel(f"<b>{c.title}</b> — {c.detail}")
+            lbl = QLabel(f"<b>{c.title}</b> — {c.summary}")
             lbl.setWordWrap(True)
             row.addWidget(badge)
             row.addWidget(lbl, 1)
@@ -263,7 +264,7 @@ class HomeTab(QWidget):
             wrap.setLayout(row)
             self.checks_list_layout.addWidget(wrap)
 
-        failed = [c for c in self._checks if not c.ok]
+        failed = [c for c in self._checks if c.status != "ok"]
         if not self._checks:
             self.lbl_hero_title.setText(tr(self._lang, "home.ready_title"))
             self.lbl_hero_sub.setText(tr(self._lang, "home.ready_sub"))
@@ -288,8 +289,8 @@ class HomeTab(QWidget):
         lang = self._lang
 
         # 1. WiVRn tile
-        wivrn_check = next((c for c in self._checks if c.key == "wivrn"), None)
-        wivrn_missing = wivrn_check is not None and not wivrn_check.ok
+        wivrn_check = next((c for c in self._checks if c.check_id == "wivrn"), None)
+        wivrn_missing = wivrn_check is not None and wivrn_check.status != "ok"
         if vr.wivrn_server_active:
             self.tile_wivrn.set_status("ok", tr(lang, "home.st_connected"), tr(lang, "home.st_connected"))
             self.tile_wivrn.btn_action.setText(tr(lang, "home.btn_open"))
@@ -327,15 +328,15 @@ class HomeTab(QWidget):
             self.tile_osc.btn_action.setText(tr(lang, "home.btn_turn_on"))
 
     def _on_wivrn_tile_action(self) -> None:
-        wivrn_check = next((c for c in self._checks if c.key == "wivrn"), None)
-        if wivrn_check is not None and not wivrn_check.ok:
+        wivrn_check = next((c for c in self._checks if c.check_id == "wivrn"), None)
+        if wivrn_check is not None and wivrn_check.status != "ok":
             self.open_wizard_requested.emit()
         else:
             self.launch_wivrn_requested.emit()
 
     def _on_fix_clicked(self) -> None:
-        failed_keys = {c.key for c in self._checks if not c.ok}
-        fixable = {"firewall", "rapl", "steam_vr", "wivrn_hook"}
+        failed_keys = {c.check_id for c in self._checks if c.status != "ok"}
+        fixable = {"firewall", "rapl", "steam", "wivrn_hook"}
         if not (failed_keys & fixable):
             self.open_wizard_requested.emit()
             return

@@ -282,6 +282,8 @@ def test_gui_main_window_bilingual_smoke(monkeypatch, tmp_path):
 
     win = mw.MainWindow(start_osc=False)
     assert win.tabs.count() == 3
+    win.tab_home._on_checks_ready(run_preflight_checks(AppConfig()), "NVIDIA")
+    assert win.tab_home.checks_list_layout.count() >= 8
     for _ in range(4):
         win.cmb_lang.setCurrentIndex(0)  # RU
         assert win.tabs.tabText(0) == "Главная"
