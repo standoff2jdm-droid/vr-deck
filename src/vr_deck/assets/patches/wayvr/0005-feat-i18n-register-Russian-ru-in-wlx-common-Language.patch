@@ -1,0 +1,42 @@
+From 95affd413554fcfd6511ca70c3e70f9df5a8737e Mon Sep 17 00:00:00 2001
+From: vr-deck <vr-deck@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 01:30:15 +0700
+Subject: [PATCH] feat(i18n): register Russian (ru) in wlx-common Language list
+
+---
+ wlx-common/src/locale.rs | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/wlx-common/src/locale.rs b/wlx-common/src/locale.rs
+index 1ab96aa..f0f391c 100644
+--- a/wlx-common/src/locale.rs
++++ b/wlx-common/src/locale.rs
+@@ -25,6 +25,8 @@ pub enum Language {
+ 	Spanish,
+ 	#[strum(props(CountryCode = "se", Text = "Svenska"))]
+ 	Swedish,
++	#[strum(props(CountryCode = "ru", Text = "Русский"))]
++	Russian,
+ }
+ 
+ impl Language {
+@@ -39,6 +41,7 @@ impl Language {
+ 			Language::ChineseSimplified => "zh_CN",
+ 			Language::Spanish => "es_ES",
+ 			Language::Swedish => "sv_SE",
++			Language::Russian => "ru",
+ 		}
+ 	}
+ 
+@@ -47,7 +50,7 @@ impl Language {
+ 	}
+ 
+ 	pub const fn all_codes() -> &'static [&'static str] {
+-		&["en", "pl", "ja", "de", "it", "zh_CN", "es", "sv"]
++		&["en", "pl", "ja", "de", "it", "zh_CN", "es", "sv", "ru"]
+ 	}
+ }
+ 
+-- 
+2.56.1
+
