@@ -14,10 +14,13 @@ from PySide6.QtGui import QAction, QCloseEvent, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QDialog,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QMenu,
+    QProgressBar,
+    QPushButton,
     QSystemTrayIcon,
     QTabWidget,
     QVBoxLayout,
@@ -34,6 +37,7 @@ from ..vr_session import (
     gui_log_path,
     gui_pid_path,
     gui_socket_path,
+    is_headset_connected,
     launch_companion,
     launch_slimevr,
     launch_vrchat,
@@ -155,6 +159,78 @@ class _IpcActivateServer(QThread):
                 pass
 
 
+class _HeadsetProbeThread(QThread):
+    connected = Signal(bool)
+
+    def run(self) -> None:
+        try:
+            self.connected.emit(is_headset_connected())
+        except Exception:
+            self.connected.emit(False)
+
+
+class _WaitHeadsetDialog(QDialog):
+    """Non-blocking popup waiting for WiVRn headset connection with a Cancel button."""
+
+    headset_ready = Signal()
+
+    def __init__(self, lang: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setModal(False)
+        self.setMinimumWidth(400)
+        self.setWindowTitle(tr(lang, "wait_hmd.title"))
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(12)
+
+        lbl_title = QLabel(tr(lang, "wait_hmd.title"))
+        lbl_title.setObjectName("SectionTitle")
+        lbl_body = QLabel(tr(lang, "wait_hmd.body"))
+        lbl_body.setObjectName("Muted")
+        lbl_body.setWordWrap(True)
+        bar = QProgressBar()
+        bar.setRange(0, 0)
+        btn_cancel = QPushButton(tr(lang, "wait_hmd.cancel"))
+        btn_cancel.clicked.connect(self.reject)
+
+        lay.addWidget(lbl_title)
+        lay.addWidget(lbl_body)
+        lay.addWidget(bar)
+        lay.addWidget(btn_cancel)
+
+        self._probe: _HeadsetProbeThread | None = None
+        self._timer = QTimer(self)
+        self._timer.setInterval(1200)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+        QTimer.singleShot(150, self._tick)
+
+    def _tick(self) -> None:
+        if self._probe is not None and self._probe.isRunning():
+            return
+        self._probe = _HeadsetProbeThread(self)
+        self._probe.connected.connect(self._on_probe)
+        self._probe.start()
+
+    def _on_probe(self, ok: bool) -> None:
+        if ok:
+            self._timer.stop()
+            self.headset_ready.emit()
+            self.accept()
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # type: ignore[override]
+        self._timer.stop()
+        if self._probe is not None and self._probe.isRunning():
+            self._probe.wait(500)
+        super().closeEvent(event)
+
+    def reject(self) -> None:
+        self._timer.stop()
+        if self._probe is not None and self._probe.isRunning():
+            self._probe.wait(500)
+        super().reject()
+
+
 class MainWindow(QMainWindow):
     """VR Deck top-level window hosting Home, Heart Rate & Chatbox, and Settings."""
 
@@ -169,6 +245,7 @@ class MainWindow(QMainWindow):
         self._osc_snap = BridgeSnapshot()
         self._engine: OscBridgeEngine | None = None
         self._wizard: SetupWizard | None = None
+        self._wait_hmd_dlg: _WaitHeadsetDialog | None = None
 
         self.setWindowIcon(_load_app_icon())
         self.setMinimumSize(780, 560)
@@ -320,8 +397,7 @@ class MainWindow(QMainWindow):
         self._log("session", "Launching VR Suite...")
         launch_wivrn_dashboard()
         if cfg.auto_start_wayvr:
-            ok, msg = start_wayvr_overlay(cfg)
-            self._log("wayvr", f"WayVR: {msg}")
+            threading.Thread(target=lambda: start_wayvr_overlay(cfg), daemon=True).start()
         if cfg.auto_start_osc:
             self._on_toggle_osc(True)
         if cfg.auto_start_slimevr and cfg.slimevr_cmd:
@@ -329,7 +405,7 @@ class MainWindow(QMainWindow):
         if cfg.companion_cmd:
             launch_companion(cfg)
         if cfg.auto_launch_game:
-            launch_vrchat(cfg)
+            self._on_launch_vrchat()
         self._poller.trigger_now()
 
     def _on_launch_wivrn(self) -> None:
@@ -338,8 +414,18 @@ class MainWindow(QMainWindow):
         self._poller.trigger_now()
 
     def _on_launch_vrchat(self) -> None:
-        ok, msg = launch_vrchat(self.cfg)
-        self._log("session", f"VRChat: {msg}")
+        if is_headset_connected():
+            ok, msg = launch_vrchat(self.cfg)
+            self._log("session", f"VRChat: {msg}")
+            return
+        if self._wait_hmd_dlg is not None and self._wait_hmd_dlg.isVisible():
+            self._wait_hmd_dlg.raise_()
+            return
+        self._log("session", "Waiting for headset in WiVRn before launching VRChat...")
+        dlg = _WaitHeadsetDialog(self._lang, self)
+        dlg.headset_ready.connect(lambda: self._log("session", f"VRChat: {launch_vrchat(self.cfg)[1]}"))
+        self._wait_hmd_dlg = dlg
+        dlg.show()
 
     def _on_toggle_wayvr(self, enable: bool) -> None:
         if enable:
@@ -450,6 +536,8 @@ class MainWindow(QMainWindow):
         self._ipc.wait(1000)
         self.tab_home.shutdown()
         self.tab_osc.shutdown()
+        if self._wait_hmd_dlg is not None:
+            self._wait_hmd_dlg.reject()
         if self._wizard is not None:
             self._wizard.shutdown()
         self.tray.hide()
