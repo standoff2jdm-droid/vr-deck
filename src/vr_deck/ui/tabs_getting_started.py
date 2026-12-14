@@ -94,12 +94,18 @@ class GettingStartedTab(QWidget):
 
         title_col = QVBoxLayout()
         title_col.setSpacing(3)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
         self.lbl_title = QLabel()
         self.lbl_title.setObjectName("SectionTitle")
+        self.ready_pill = StatusPill("--", "muted")
+        title_row.addWidget(self.lbl_title)
+        title_row.addWidget(self.ready_pill)
+        title_row.addStretch(1)
         self.lbl_subtitle = QLabel()
         self.lbl_subtitle.setObjectName("Muted")
         self.lbl_subtitle.setWordWrap(True)
-        title_col.addWidget(self.lbl_title)
+        title_col.addLayout(title_row)
         title_col.addWidget(self.lbl_subtitle)
         h_layout.addLayout(title_col, 1)
 
@@ -293,12 +299,21 @@ class GettingStartedTab(QWidget):
         root.addWidget(self.install_console)
 
         # Environment Readiness Checklist
+        checks_hdr_row = QHBoxLayout()
         self.checks_hdr = QLabel()
         self.checks_hdr.setObjectName("SectionTitle")
-        root.addWidget(self.checks_hdr)
+        self.btn_toggle_ok_checks = QPushButton()
+        self.btn_toggle_ok_checks.setCheckable(True)
+        self.btn_toggle_ok_checks.setChecked(False)
+        self.btn_toggle_ok_checks.toggled.connect(
+            lambda _on: self._render_checks(self._last_results, self._gpu_vendor)
+        )
+        checks_hdr_row.addWidget(self.checks_hdr, 1)
+        checks_hdr_row.addWidget(self.btn_toggle_ok_checks)
+        root.addLayout(checks_hdr_row)
 
         self._checks_box = QVBoxLayout()
-        self._checks_box.setSpacing(8)
+        self._checks_box.setSpacing(6)
         root.addLayout(self._checks_box)
         root.addStretch(1)
 
@@ -620,13 +635,26 @@ class GettingStartedTab(QWidget):
                 item.widget().deleteLater()
 
         ok_count = sum(1 for r in results if r.status == "ok")
+        issues = [r for r in results if r.status != "ok"]
+        passed = [r for r in results if r.status == "ok"]
+        if results and not issues:
+            self.ready_pill.set_state("ok", tr(lang, "gs.ready_ok"))
+        elif results:
+            self.ready_pill.set_state("warn" if all(r.status != "error" for r in issues) else "error", tr(lang, "gs.ready_issues"))
+
         self.checks_hdr.setText(
             f"{tr(lang, 'gs.checks_title')} — {tr(lang, 'gs.checks_summary', ok=ok_count, total=len(results), gpu=gpu)}"
+        )
+        show_ok = self.btn_toggle_ok_checks.isChecked()
+        self.btn_toggle_ok_checks.setVisible(bool(passed))
+        self.btn_toggle_ok_checks.setText(
+            tr(lang, "gs.hide_ok_checks" if show_ok else "gs.show_ok_checks", n=len(passed))
         )
 
         badge_keys = {"ok": "gs.status_ok", "warn": "gs.status_warn", "error": "gs.status_error"}
         order = {"error": 0, "warn": 1, "ok": 2}
-        for res in sorted(results, key=lambda r: order.get(r.status, 3)):
+        visible = issues + (passed if show_ok else [])
+        for res in sorted(visible, key=lambda r: order.get(r.status, 3)):
             card = QFrame()
             card.setObjectName("Card")
             row = QHBoxLayout(card)

@@ -299,6 +299,8 @@ def _check_gpu_and_hmd(distro: str) -> CheckResult:
         gpu_note = f"GPU vendor: {gpu_vendor}"
         hint = None
 
+    home_lib = Path.home() / ".local" / "lib" / "wivrn"
+    home_lib64 = Path.home() / ".local" / "lib64" / "wivrn"
     monado_lib = next(
         (
             p
@@ -309,6 +311,10 @@ def _check_gpu_and_hmd(distro: str) -> CheckResult:
                 "/usr/lib64/wivrn/libmonado_wivrn.so",
                 "/usr/local/lib/wivrn/libmonado_wivrn.so.25",
                 "/usr/local/lib/wivrn/libmonado_wivrn.so",
+                str(home_lib / "libmonado_wivrn.so.25"),
+                str(home_lib / "libmonado_wivrn.so"),
+                str(home_lib64 / "libmonado_wivrn.so.25"),
+                str(home_lib64 / "libmonado_wivrn.so"),
             )
             if Path(p).exists()
         ),
@@ -418,15 +424,16 @@ def _check_slimevr(cfg: AppConfig) -> CheckResult:
         first = os.path.expanduser(cfg_cmd.split()[0])
         cfg_cmd_ok = bool(shutil.which(first) or (Path(first).is_file() and os.access(first, os.X_OK)))
     installed = bool(found_bin or has_flatpak or cfg_cmd_ok)
+    wanted = (cfg.slimevr_mode != "skip") or cfg.auto_start_slimevr
     return CheckResult(
         check_id="slimevr",
         title="SlimeVR FBT Server",
-        status="ok" if installed else "warn",
+        status="ok" if (installed or not wanted) else "warn",
         summary=(
             f"Installed ({found_bin or ('Flatpak dev.slimevr.SlimeVR' if has_flatpak else cfg.slimevr_cmd)})"
             + (" · SolarXR IPC live" if ipc_active else "")
             if installed
-            else "Not installed (optional — select above if you use full-body trackers)"
+            else "Optional (not installed)"
         ),
         detail="WiVRn includes SolarXR driver support and connects automatically via SlimeVR IPC sockets.",
     )
@@ -537,13 +544,45 @@ def _systemd_unit_active(unit: str) -> bool:
         return False
 
 
+def _ufw_allows_wivrn() -> tuple[bool, list[str]]:
+    """Inspect /etc/ufw/user.rules for 9757/tcp, 9757/udp, and 5353/udp ACCEPT rules."""
+    rules_path = Path("/etc/ufw/user.rules")
+    if not rules_path.is_file():
+        return False, ["9757/tcp", "9757/udp", "5353/udp"]
+    try:
+        text = rules_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False, ["9757/tcp", "9757/udp", "5353/udp"]
+
+    needed = [
+        ("9757/tcp", ("allow tcp 9757", "-p tcp --dport 9757 -j ACCEPT")),
+        ("9757/udp", ("allow udp 9757", "-p udp --dport 9757 -j ACCEPT")),
+        ("5353/udp", ("allow udp 5353", "-p udp --dport 5353 -j ACCEPT")),
+    ]
+    missing: list[str] = []
+    for label, needles in needed:
+        if not any(n in text for n in needles):
+            missing.append(label)
+    return len(missing) == 0, missing
+
+
 def _check_firewall() -> CheckResult:
     if _systemd_unit_active("ufw"):
+        ok, missing = _ufw_allows_wivrn()
+        if ok:
+            return CheckResult(
+                check_id="firewall",
+                title="Firewall (WiVRn Ports)",
+                status="ok",
+                summary="UFW allows WiVRn (9757) and mDNS (5353)",
+                detail="Verified in /etc/ufw/user.rules: 9757/tcp, 9757/udp, 5353/udp are ACCEPT.",
+            )
+        missing_str = ", ".join(missing)
         return CheckResult(
             check_id="firewall",
             title="Firewall (WiVRn Ports)",
             status="warn",
-            summary="UFW firewall active — ensure 9757/tcp, 9757/udp, and 5353/udp are allowed",
+            summary=f"UFW active — missing rule(s): {missing_str}",
             detail="Headset Wi-Fi connection and mDNS discovery require TCP/UDP 9757 and UDP 5353.",
             command_hint="sudo ufw allow 9757/tcp && sudo ufw allow 9757/udp && sudo ufw allow 5353/udp",
             action_id="open_wivrn_ports",
