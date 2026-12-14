@@ -130,6 +130,11 @@ class OscTelemetryTab(QWidget):
         self.btn_send_test = QPushButton()
         self.btn_send_test.clicked.connect(self._on_send_test)
         right.addWidget(self.btn_send_test)
+
+        self.lbl_osc_hint = QLabel()
+        self.lbl_osc_hint.setObjectName("Muted")
+        self.lbl_osc_hint.setWordWrap(True)
+        right.addWidget(self.lbl_osc_hint)
         split.addLayout(right, 2)
 
         live_lay.addLayout(split)
@@ -310,6 +315,7 @@ class OscTelemetryTab(QWidget):
         self.lbl_live_title.setText(tr(lang, "hr.live_title"))
         self.lbl_preview_title.setText(tr(lang, "hr.chatbox_preview"))
         self.btn_send_test.setText(tr(lang, "hr.send_test"))
+        self.lbl_osc_hint.setText(tr(lang, "hr.osc_hint"))
         self.lbl_src_title.setText(tr(lang, "hr.source_title"))
         self.lbl_src_kind.setText(tr(lang, "hr.source_lbl"))
 

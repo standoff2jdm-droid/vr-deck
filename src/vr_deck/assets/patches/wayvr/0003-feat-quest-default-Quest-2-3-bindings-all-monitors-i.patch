@@ -1,0 +1,117 @@
+From cc6ac0012e033533744c430eb3d3571fe9af5e53 Mon Sep 17 00:00:00 2001
+From: vr-deck <vr-deck@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 21:48:39 +0700
+Subject: [PATCH] feat(quest): default Quest 2/3 bindings, all monitors in Set
+ 0, and GNOME RU keyboard
+
+---
+ wayvr/src/overlays/keyboard/mod.rs     | 45 +++++++++++++++++++++++---
+ wayvr/src/windowing/manager.rs         |  8 +----
+ wlx-common/assets/openxr_actions.json5 |  9 ++----
+ 3 files changed, 45 insertions(+), 17 deletions(-)
+
+diff --git a/wayvr/src/overlays/keyboard/mod.rs b/wayvr/src/overlays/keyboard/mod.rs
+index 2da9094..ba26419 100644
+--- a/wayvr/src/overlays/keyboard/mod.rs
++++ b/wayvr/src/overlays/keyboard/mod.rs
+@@ -50,12 +50,49 @@ pub const KEYBOARD_NAME: &str = "kbd";
+ const AUTO_RELEASE_MODS: [KeyModifier; 5] = [SHIFT, CTRL, ALT, SUPER, ALTGR];
+ const SYSTEM_LAYOUT_ALIASES: [&str; 5] = ["mozc", "pinyin", "hangul", "sayura", "unikey"];
+ 
++fn gnome_input_layouts() -> Vec<Arc<str>> {
++    if let Ok(out) = std::process::Command::new("gsettings")
++        .args(["get", "org.gnome.desktop.input-sources", "sources"])
++        .output()
++        && out.status.success()
++    {
++        let text = String::from_utf8_lossy(&out.stdout);
++        let mut found: Vec<Arc<str>> = Vec::new();
++        let mut rest = text.as_ref();
++        while let Some(pos) = rest.find("('xkb', '") {
++            rest = &rest[pos + 9..];
++            if let Some(end) = rest.find('\'') {
++                let code = rest[..end].split('+').next().unwrap_or("").trim();
++                if !code.is_empty() && !found.iter().any(|l| l.as_ref() == code) {
++                    found.push(code.into());
++                }
++                rest = &rest[end + 1..];
++            } else {
++                break;
++            }
++        }
++        if !found.is_empty() {
++            return found;
++        }
++    }
++    Vec::new()
++}
++
+ fn keymap_layouts(config: &GeneralConfig, layout: &layout::Layout) -> Vec<Arc<str>> {
+-    if config.keyboard_layouts.is_empty() {
+-        vec![layout.native_layout.as_str().into()]
+-    } else {
+-        config.keyboard_layouts.clone()
++    if !config.keyboard_layouts.is_empty() {
++        return config.keyboard_layouts.clone();
++    }
++    let gnome = gnome_input_layouts();
++    if !gnome.is_empty() {
++        return gnome;
++    }
++    let is_ru = std::env::var("LANG")
++        .map(|v| v.to_lowercase().starts_with("ru"))
++        .unwrap_or(false);
++    if is_ru && layout.native_layout != "ru" {
++        return vec![layout.native_layout.as_str().into(), "ru".into()];
+     }
++    vec![layout.native_layout.as_str().into()]
+ }
+ 
+ fn default_keyboard_state(app: &AppState, keymap_switch_layouts: Vec<Arc<str>>) -> KeyboardState {
+diff --git a/wayvr/src/windowing/manager.rs b/wayvr/src/windowing/manager.rs
+index 8a70947..48a92b1 100644
+--- a/wayvr/src/windowing/manager.rs
++++ b/wayvr/src/windowing/manager.rs
+@@ -135,15 +135,9 @@ where
+             match create_screens(app) {
+                 Ok((data, backend)) => {
+                     app.feats.desktop_backend = backend;
+-                    let screen_count = data.screens.len();
+-                    for (idx, (meta, mut config)) in data.screens.into_iter().enumerate() {
++                    for (_idx, (meta, mut config)) in data.screens.into_iter().enumerate() {
+                         config.show_on_spawn = true;
+                         me.add(OverlayWindowData::from_config(config), app);
+-
+-                        if idx + 1 < screen_count {
+-                            me.sets.push(OverlayWindowSet::default());
+-                            me.switch_to_set(app, Some(me.current_set.unwrap() + 1), false);
+-                        }
+                         app.screens.push(meta);
+                     }
+                 }
+diff --git a/wlx-common/assets/openxr_actions.json5 b/wlx-common/assets/openxr_actions.json5
+index e04d735..620684d 100644
+--- a/wlx-common/assets/openxr_actions.json5
++++ b/wlx-common/assets/openxr_actions.json5
+@@ -124,15 +124,12 @@
+       right: "/user/hand/right/input/thumbstick"
+     },
+     show_hide: {
+-      double_click: true,
+-      left: "/user/hand/left/input/y/click",
+-    },
+-    space_drag: {
++      double_click: false,
+       left: "/user/hand/left/input/menu/click",
+     },
+-    space_reset: {
++    space_drag: {
+       double_click: true,
+-      left: "/user/hand/left/input/menu/click",
++      right: "/user/hand/right/input/thumbstick/click",
+     },
+     click_modifier_right: {
+       left: "/user/hand/left/input/y/touch",
+-- 
+2.56.1
+

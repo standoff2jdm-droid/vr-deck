@@ -242,6 +242,15 @@ def write_compact_wivrn_session_sh(cfg: AppConfig, script_path: Path = WIVRN_SES
             return False, f"Invalid {WIVRN_CONFIG_FILE}: {exc}"
 
     data["application"] = [str(script_path)]
+    if "openvr-compat-path" not in data:
+        for xr_dir in (
+            Path.home() / ".local" / "share" / "xrizer",
+            Path("/opt/xrizer"),
+            Path("/usr/lib/xrizer"),
+        ):
+            if (xr_dir / "bin" / "linux64" / "vrclient.so").is_file():
+                data["openvr-compat-path"] = str(xr_dir)
+                break
     try:
         tmp_cfg = WIVRN_CONFIG_FILE.with_suffix(".tmp")
         tmp_cfg.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
