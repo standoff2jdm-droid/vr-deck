@@ -571,6 +571,11 @@ def install_wivrn(
         shutil.rmtree(build_dir / "CMakeFiles", ignore_errors=True)
     prefix = Path.home() / ".local"
     tail: list[str] = []
+    ovr_compat = (
+        f"{Path.home() / '.local' / 'share' / 'xrizer'}:"
+        "/opt/xrizer:/usr/local/lib/OpenComposite:/usr/lib/OpenComposite:"
+        "/opt/OpenComposite:/opt/opencomposite:/opt/VapoR:/usr/local/lib/VapoR"
+    )
     rc = _run_stream(
         [
             "cmake",
@@ -589,6 +594,7 @@ def install_wivrn(
             f"-DWIVRN_USE_NVENC={nvenc_flag}",
             "-DWIVRN_USE_VULKAN_ENCODE=ON",
             "-DWIVRN_FEATURE_SOLARXR=ON",
+            f"-DOVR_COMPAT_SEARCH_PATH={ovr_compat}",
             f"-DCMAKE_INSTALL_PREFIX={prefix}",
         ],
         repo_dir,
