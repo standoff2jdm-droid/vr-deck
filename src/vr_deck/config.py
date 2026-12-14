@@ -75,7 +75,7 @@ class AppConfig:
     wayvr_bin: str = "~/.local/bin/wayvr"
     wivrn_build_mode: str = "patched"  # patched | stock
     wayvr_build_mode: str = "patched"  # patched | stock
-    vrcx_mode: str = "skip"  # skip | build_src | appimage
+    vrcx_mode: str = "skip"  # skip | aur | build_src | appimage
     slimevr_mode: str = "skip"  # skip | appimage | flatpak | aur
 
     minimize_to_tray: bool = True

@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import threading
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -584,15 +585,53 @@ def install_wivrn(
     return True, f"Installed patched WiVRn into {prefix}"
 
 
+def find_aur_helper() -> Optional[str]:
+    """Return the first installed Arch AUR helper (yay, paru, etc.), or None."""
+    for helper in ("yay", "paru", "trizen", "pikaur", "aura"):
+        if shutil.which(helper):
+            return helper
+    return None
+
+
+def check_aur_package(pkg_name: str = "vrcx-0-bin") -> tuple[bool, str]:
+    """Check whether an AUR package exists via the official AUR RPC v5 API."""
+    url = f"https://aur.archlinux.org/rpc/v5/info?arg[]={urllib.parse.quote(pkg_name)}"
+    try:
+        with urllib.request.urlopen(url, timeout=6.0) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        results = data.get("results") or []
+        if data.get("resultcount", 0) > 0 and results:
+            ver = str(results[0].get("Version") or "")
+            return True, ver or "available"
+        return False, f"AUR package '{pkg_name}' not found"
+    except Exception as exc:
+        return False, f"AUR check failed for '{pkg_name}': {exc}"
+
+
 def install_vrcx0(
     mode: str,
     cfg: AppConfig,
     log_cb: Callable[[str], None],
     stop_ev: Optional[threading.Event] = None,
 ) -> tuple[bool, str]:
-    """Install/build VRCX-0 from local src/vrcx-0 (or GitHub) or detect existing binary."""
+    """Install/build VRCX-0 from AUR (vrcx-0-bin), local src/vrcx-0, or detect existing binary."""
     if mode == "skip":
         return True, "Skipped VRCX-0"
+    if mode == "aur":
+        if detect_distro_id() != "arch":
+            return False, "AUR package vrcx-0-bin is only supported on Arch-based distros"
+        helper = find_aur_helper()
+        if not helper:
+            return False, "No AUR helper (yay/paru) found"
+        ok_aur, aur_info = check_aur_package("vrcx-0-bin")
+        if not ok_aur:
+            return False, aur_info
+        log_cb(f"[vrcx-0] installing vrcx-0-bin ({aur_info}) via {helper}...")
+        rc = _run_stream([helper, "-S", "--needed", "--noconfirm", "vrcx-0-bin"], None, log_cb, stop_ev)
+        if rc != 0:
+            return False, f"{helper} failed to install vrcx-0-bin (exit {rc})"
+        cfg.companion_cmd = shutil.which("vrcx-0") or "vrcx-0"
+        return True, cfg.companion_cmd
     if mode == "appimage":
         if cfg.companion_cmd.strip():
             first_tok = os.path.expanduser(cfg.companion_cmd.strip().split()[0])
@@ -962,7 +1001,7 @@ def run_auto_setup(
         needed_builds.append("wivrn")
     if do_wayvr:
         needed_builds.append("wayvr")
-    if do_vrcx and cfg.vrcx_mode not in ("skip", "appimage"):
+    if do_vrcx and cfg.vrcx_mode not in ("skip", "appimage", "aur"):
         needed_builds.append("vrcx0")
     if needed_builds:
         ok_deps, msg_deps = _require_build_deps(tuple(needed_builds), log_cb)

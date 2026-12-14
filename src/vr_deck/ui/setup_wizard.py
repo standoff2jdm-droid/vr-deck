@@ -1,10 +1,12 @@
 """Clean 3-step beginner-friendly Setup Wizard for VR Deck."""
 from __future__ import annotations
 
+import shutil
 from typing import Callable
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QFrame,
@@ -19,8 +21,9 @@ from PySide6.QtWidgets import (
 )
 
 from ..config import AppConfig, normalize_hex_key, normalize_mac
+from ..fork_builder import find_aur_helper
 from ..i18n import detect_language, tr
-from ..preflight import detect_installed_software
+from ..preflight import detect_distro_id, detect_installed_software
 from .widgets import StatusPill
 from .workers import BleScanThread, HrTestThread, SetupWorker
 
@@ -227,6 +230,11 @@ class SetupWizard(QDialog):
         self.lbl_summary.setWordWrap(True)
         c_lay.addWidget(self.lbl_summary)
 
+        self.chk_vrcx_aur = QCheckBox()
+        self._aur_helper = find_aur_helper() if detect_distro_id() == "arch" else None
+        self.chk_vrcx_aur.setVisible(bool(self._aur_helper) and not shutil.which("vrcx-0"))
+        c_lay.addWidget(self.chk_vrcx_aur)
+
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
         self.progress.hide()
@@ -290,6 +298,8 @@ class SetupWizard(QDialog):
         self.lbl_s3_sub.setText(tr(lang, "wiz2.setup_sub"))
         self.btn_back.setText(tr(lang, "wiz2.back_btn"))
         self.btn_skip.setText(tr(lang, "wiz2.skip_btn"))
+        if self._aur_helper:
+            self.chk_vrcx_aur.setText(tr(lang, "wiz2.vrcx_aur", helper=self._aur_helper))
         self._on_hr_changed()
         self._sync_nav()
 
@@ -399,6 +409,10 @@ class SetupWizard(QDialog):
         cfg = self._get_cfg()
         do_wivrn = not bool(self._installed.get("wivrn"))
         do_wayvr = not bool(self._installed.get("wayvr"))
+        do_vrcx = self.chk_vrcx_aur.isVisible() and self.chk_vrcx_aur.isChecked()
+        if do_vrcx:
+            cfg.vrcx_mode = "aur"
+            self._save_cfg(cfg)
         self.progress.show()
         self.btn_next.setEnabled(False)
         self.btn_back.setEnabled(False)
@@ -409,7 +423,7 @@ class SetupWizard(QDialog):
             cfg,
             do_wivrn=do_wivrn,
             do_wayvr=do_wayvr,
-            do_vrcx=False,
+            do_vrcx=do_vrcx,
             do_slimevr=False,
             do_rapl=True,
             do_hook=True,

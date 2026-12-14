@@ -568,3 +568,25 @@ def test_detect_installed_software_and_native_theme(monkeypatch):
     found = detect_installed_software(AppConfig())
     assert isinstance(found, dict)
     os.environ.pop("QT_QPA_PLATFORM", None)
+
+
+def test_vrcx0_aur_helper_and_repo_check(monkeypatch):
+    import vr_deck.fork_builder as fb
+
+    monkeypatch.setattr(fb, "detect_distro_id", lambda: "arch")
+    monkeypatch.setattr(fb.shutil, "which", lambda cmd: "/usr/bin/yay" if cmd == "yay" else None)
+    assert fb.find_aur_helper() == "yay"
+
+    monkeypatch.setattr(fb, "check_aur_package", lambda pkg="vrcx-0-bin": (True, "2.37.0-1"))
+    calls = []
+    monkeypatch.setattr(fb, "_run_stream", lambda cmd, cwd, log_cb, stop_ev, tail=None: calls.append(cmd) or 0)
+    cfg = AppConfig()
+    ok, msg = fb.install_vrcx0("aur", cfg, lambda _m: None)
+    assert ok is True
+    assert calls == [["yay", "-S", "--needed", "--noconfirm", "vrcx-0-bin"]]
+    assert cfg.companion_cmd == "vrcx-0"
+
+    monkeypatch.setattr(fb, "find_aur_helper", lambda: None)
+    ok2, msg2 = fb.install_vrcx0("aur", cfg, lambda _m: None)
+    assert ok2 is False
+    assert "aur" in msg2.lower() or "yay" in msg2.lower()

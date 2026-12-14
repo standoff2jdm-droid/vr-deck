@@ -350,6 +350,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "wiz2.skip_btn": "Skip",
         "wiz2.next_btn": "Next →",
         "wiz2.back_btn": "← Back",
+        "wiz2.vrcx_aur": "Also install VRCX-0 (vrcx-0-bin via {helper})",
     },
     "ru": {
         "app.title": "VR Deck",
@@ -685,6 +686,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "wiz2.skip_btn": "Пропустить",
         "wiz2.next_btn": "Далее →",
         "wiz2.back_btn": "← Назад",
+        "wiz2.vrcx_aur": "Также установить VRCX-0 (vrcx-0-bin через {helper})",
     },
 }
 
