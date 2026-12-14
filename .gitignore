@@ -5,6 +5,7 @@ dist/
 build/
 .venv/
 .pytest_cache/
+.cache/
 *.log
 config.json
 miband7.json
