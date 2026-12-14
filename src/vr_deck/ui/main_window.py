@@ -95,7 +95,7 @@ class _StatusPoller(QThread):
                 if st != self._last:
                     self._last = st
                     self.status_ready.emit(st)
-                self._audio_guard.tick(st.wivrn_server_active)
+                self._audio_guard.tick(st.headset_connected)
             except Exception:
                 pass
             interval = 2.5 if self._is_visible() else 6.0

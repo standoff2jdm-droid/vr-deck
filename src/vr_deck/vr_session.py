@@ -266,6 +266,7 @@ def write_compact_wivrn_session_sh(cfg: AppConfig, script_path: Path = WIVRN_SES
 class VrStatus:
     wivrn_server_active: bool = False
     wivrn_dashboard_active: bool = False
+    headset_connected: bool = False
     wayvr_active: bool = False
     vrchat_active: bool = False
     slimevr_active: bool = False
@@ -346,9 +347,11 @@ def probe_vr_status(cfg: AppConfig) -> VrStatus:
 
     # Only invoke systemctl if we might have systemd-managed units or need authoritative state
     units = _systemd_units_active(("wayvr-overlay.service", "vr-deck-osc.service", "hr-osc-bridge.service"))
+    wivrn_srv = "wivrn-server" in comms
     return VrStatus(
-        wivrn_server_active="wivrn-server" in comms,
+        wivrn_server_active=wivrn_srv,
         wivrn_dashboard_active="wivrn-dashboard" in comms or any("wivrn-dashboard" in c for c in cmdlines_low),
+        headset_connected=is_headset_connected() if wivrn_srv else False,
         wayvr_active=units["wayvr-overlay.service"] or "wayvr" in comms,
         vrchat_active=any("vrchat.exe" in c or "438100" in c for c in cmdlines_low),
         slimevr_active=slimevr_active,
@@ -554,24 +557,34 @@ def _ensure_vrchat_prereqs() -> None:
 
 
 def is_headset_connected() -> bool:
-    """Return True when WiVRn has an active headset session (prevents xrizer crash)."""
+    """Return True when WiVRn reports HeadsetConnected=true over D-Bus (io.github.wivrn.Server)."""
     if not _pgrep_exact("wivrn-server"):
         return False
-    try:
-        from .telemetry import HeadsetBatteryMonitor
-
-        mon = HeadsetBatteryMonitor()
+    if shutil.which("gdbus"):
         try:
-            if mon._ensure_connected() and mon._lib is not None and mon._root.value:
-                import ctypes
-
-                cnt = ctypes.c_uint32(0)
-                if mon._lib.mnd_root_get_device_count(mon._root, ctypes.byref(cnt)) == 0:
-                    return cnt.value > 0
-        finally:
-            mon.close()
-    except Exception:
-        pass
+            proc = subprocess.run(
+                [
+                    "gdbus",
+                    "call",
+                    "--session",
+                    "--dest",
+                    "io.github.wivrn.Server",
+                    "--object-path",
+                    "/io/github/wivrn/Server",
+                    "--method",
+                    "org.freedesktop.DBus.Properties.Get",
+                    "io.github.wivrn.Server",
+                    "HeadsetConnected",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            if proc.returncode == 0:
+                return "true" in (proc.stdout or "").lower()
+        except Exception:
+            pass
     return False
 
 

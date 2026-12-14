@@ -294,8 +294,11 @@ class HomeTab(QWidget):
         # 1. WiVRn tile
         wivrn_check = next((c for c in self._checks if c.check_id == "wivrn"), None)
         wivrn_missing = wivrn_check is not None and wivrn_check.status != "ok"
-        if vr.wivrn_server_active:
+        if vr.headset_connected:
             self.tile_wivrn.set_status("ok", tr(lang, "home.st_connected"), tr(lang, "home.st_connected"))
+            self.tile_wivrn.btn_action.setText(tr(lang, "home.btn_open"))
+        elif vr.wivrn_server_active:
+            self.tile_wivrn.set_status("info", tr(lang, "home.st_waiting"), tr(lang, "home.st_waiting"))
             self.tile_wivrn.btn_action.setText(tr(lang, "home.btn_open"))
         elif wivrn_missing:
             self.tile_wivrn.set_status("warn", tr(lang, "home.st_missing"), tr(lang, "home.st_missing"))
