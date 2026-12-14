@@ -215,6 +215,7 @@ class MainWindow(QMainWindow):
         self.tab_home.open_wizard_requested.connect(self._open_wizard)
 
         self.tab_osc.config_changed.connect(self._on_osc_config_changed)
+        self.tab_osc.pause_osc_for_test.connect(lambda pause: self._on_toggle_osc(not pause))
         self.tab_settings.language_changed.connect(self._set_language)
         self.tab_settings.open_wizard_requested.connect(self._open_wizard)
 

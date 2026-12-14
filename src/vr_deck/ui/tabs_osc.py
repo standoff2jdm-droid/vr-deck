@@ -33,6 +33,8 @@ class OscTelemetryTab(QWidget):
 
     config_changed = Signal()
 
+    pause_osc_for_test = Signal(bool)
+
     def __init__(
         self,
         get_cfg: Callable[[], AppConfig],
@@ -479,6 +481,9 @@ class OscTelemetryTab(QWidget):
         self.lbl_hr_feedback.setText(tr(self._lang, "gs.hr_test_wait"))
         self.lbl_hr_feedback.show()
         self._test_thread = HrTestThread(src, self.ed_mac.text().strip(), self.ed_auth.text().strip(), self)
+        self._was_osc_running = bool(self._get_engine() is not None and self._get_engine().is_running())
+        if self._was_osc_running:
+            self.pause_osc_for_test.emit(True)
         self._test_thread.progress.connect(self.lbl_hr_feedback.setText)
         self._test_thread.finished_test.connect(self._on_test_done)
         self._test_thread.start()
@@ -489,6 +494,9 @@ class OscTelemetryTab(QWidget):
         self.lbl_hr_feedback.setText(msg)
         self.lbl_hr_feedback.show()
         self._append_log(f"HR test ({'OK' if ok else 'FAIL'}): {msg}")
+        if getattr(self, "_was_osc_running", False):
+            self._was_osc_running = False
+            self.pause_osc_for_test.emit(False)
 
     def _on_open_rssi(self) -> None:
         if self._rssi_dlg is None:
