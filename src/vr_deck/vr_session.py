@@ -200,7 +200,9 @@ def render_compact_wivrn_session_sh(cfg: AppConfig) -> str:
     if cfg.auto_start_osc:
         lines.append(
             'VD=$(command -v vr-deck || echo "$HOME/.local/bin/vr-deck"); '
-            'if [ -x "$VD" ]; then u vr-deck-osc.service; u hr-osc-bridge.service; : >"$D/vr-deck-osc.log"; '
+            'GP=$(cat "$D/vr-deck-gui.pid" 2>/dev/null || true); '
+            'if [ -x "$VD" ] && { [ -z "$GP" ] || ! kill -0 "$GP" 2>/dev/null; }; then '
+            'u vr-deck-osc.service; u hr-osc-bridge.service; : >"$D/vr-deck-osc.log"; '
             'systemd-run --user --unit=vr-deck-osc --collect -p StandardOutput=append:"$D/vr-deck-osc.log" '
             '-p StandardError=append:"$D/vr-deck-osc.log" "$VD" --osc-only; fi'
         )
@@ -537,8 +539,22 @@ def _ensure_wivrn_openxr_runtime_file() -> None:
     active.symlink_to(target)
 
 
-def launch_vrchat(cfg: AppConfig) -> tuple[bool, str]:
+def _ensure_vrchat_prereqs() -> None:
+    """Ensure OpenXR active_runtime.json, OpenVR xrizer path, and Steam LaunchOptions before VRChat."""
     _ensure_wivrn_openxr_runtime_file()
+    try:
+        from .fork_builder import _find_installed_xrizer, configure_vrchat_steam_launch_options, register_openvr_runtime
+
+        xr = _find_installed_xrizer()
+        if xr is not None:
+            register_openvr_runtime(xr)
+        configure_vrchat_steam_launch_options(lambda _m: None)
+    except Exception:
+        pass
+
+
+def launch_vrchat(cfg: AppConfig) -> tuple[bool, str]:
+    _ensure_vrchat_prereqs()
     cmd_str = cfg.steam_launch_cmd.strip() or "steam steam://launch/438100/VR"
     try:
         parts = shlex.split(cmd_str)

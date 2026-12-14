@@ -1,0 +1,674 @@
+From 80e2bacac8cc4991bcd032ac73307b19dd5f78d8 Mon Sep 17 00:00:00 2001
+From: vr-deck <vr-deck@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 22:02:48 +0700
+Subject: [PATCH] feat(wayvr): disable gaze-follow by default, label EN/RU keys
+ cleanly, and add full RU translation
+
+---
+ dash-frontend/assets/lang/ru.json     | 403 ++++++++++++++++++++++++++
+ uidev/assets/lang/ru.json             |   9 +
+ wayvr/src/assets/lang/ru.json         | 187 ++++++++++++
+ wayvr/src/overlays/keyboard/layout.rs |   9 +-
+ wlx-common/src/config.rs              |   2 +-
+ 5 files changed, 607 insertions(+), 3 deletions(-)
+ create mode 100644 dash-frontend/assets/lang/ru.json
+ create mode 100644 uidev/assets/lang/ru.json
+ create mode 100644 wayvr/src/assets/lang/ru.json
+
+diff --git a/dash-frontend/assets/lang/ru.json b/dash-frontend/assets/lang/ru.json
+new file mode 100644
+index 0000000..1f58f9f
+--- /dev/null
++++ b/dash-frontend/assets/lang/ru.json
+@@ -0,0 +1,403 @@
++{
++	"DEFINITIONS": {
++		"ANCHORED": "Закреплён",
++		"FLOATING": "Плавающий",
++		"STATIC": "Статичный",
++		"SET": "Набор",
++		"WATCH": "Часы",
++		"DASHBOARD": "Меню",
++		"EDIT_MODE": "Редактирование",
++		"SETTINGS": "Настройки",
++		"KEYBOARD": "Клавиатура",
++		"TASKBAR": "Панель задач",
++		"FEATURES": "Функции",
++		"OVERLAY": "Оверлей",
++		"SKYMAP": "Фон (SkyMap)",
++		"PLAYSPACE": "Игровая зона",
++		"D_PAD": "Крестовина"
++	},
++	"ACTIONS": {
++		"RECENTER_PLAYSPACE": "Центрировать игровую зону"
++	},
++	"APP_LAUNCHER": {
++		"ASPECT": {
++			"SEMI_TALL": "Полувысокий",
++			"SEMI_WIDE": "Полуширокий",
++			"SQUARE": "Квадратный",
++			"TALL": "Высокий",
++			"WIDE": "Широкий"
++		},
++		"ASPECT_TITLE": "Соотношение",
++		"AUTOSTART": "Запускать автоматически",
++		"LAUNCH": "Запустить",
++		"MODE": {
++			"CAGE": "Режим совместимости (Cage)",
++			"NATIVE": "Нативный режим"
++		},
++		"RES_TITLE": "Разрешение"
++	},
++	"APP_SETTINGS": {
++		"ALLOW_SLIDING": "Двигать стиком при захвате",
++		"ANIMATION_SPEED": "Скорость анимации интерфейса",
++		"AUTOSTART_APPS": "Автозапуск приложений",
++		"BLOCK_GAME_INPUT": "Блокировать ввод в игру",
++		"BLOCK_GAME_INPUT_HELP": "Блокирует ввод в игру при наведении на оверлей",
++		"BLOCK_GAME_INPUT_IGNORE_WATCH": "Игнорировать часы при блокировке",
++		"BLOCK_GAME_INPUT_IGNORE_WATCH_HELP": "Не блокировать ввод при наведении на часы",
++		"BLOCK_POSES_ON_KBD_INTERACTION": "Блокировать позы при работе с клавиатурой",
++		"BLOCK_POSES_ON_KBD_INTERACTION_HELP": "Блокирует передачу поз рук в игру при наведении на клавиатуру",
++		"BINDINGS": {
++			"COMP": {
++				"CLICK": "Нажатие",
++				"FORCE": "Сила",
++				"TOUCH": "Касание",
++				"VALUE": "Значение",
++				"PROXIMITY": "Близость",
++				"X_AXIS": "Ось X",
++				"Y_AXIS": "Ось Y"
++			},
++			"TYPE": {
++				"BUMPER": "Бампер",
++				"DPAD_UP": "Вверх",
++				"DPAD_DOWN": "Вниз",
++				"DPAD_LEFT": "Влево",
++				"DPAD_RIGHT": "Вправо",
++				"JOYSTICK": "Стик",
++				"MENU": "Menu",
++				"SHOULDER": "Плечо",
++				"SQUEEZE": "Хват (Grip)",
++				"SYSTEM": "System",
++				"THUMBREST": "Упор большого пальца",
++				"THUMBSTICK": "Стик",
++				"TRACKPAD": "Трекпад",
++				"TRIGGER": "Курок (Trigger)",
++				"VIEW": "View"
++			},
++			"CLICK": {
++				"ANY": "Любое",
++				"DOUBLE": "Двойное нажатие",
++				"TRIPLE": "Тройное нажатие",
++				"TYPE": "Тип нажатия"
++			},
++			"ACTION": {
++				"CLICK": "Клик*",
++				"GRAB": "Захват*",
++				"ALT_CLICK": "Своя команда (alt_click)",
++				"SHOW_HIDE": "Показать, скрыть, центрировать*",
++				"TOGGLE_DASHBOARD": "Открыть/скрыть меню",
++				"SPACE_DRAG": "Перемещение игрока",
++				"SPACE_ROTATE": "Поворот игрока",
++				"SPACE_RESET": "Сброс смещения игрока",
++				"CLICK_MODIFIER_RIGHT": "Модификатор ПКМ",
++				"CLICK_MODIFIER_MIDDLE": "Модификатор СКМ",
++				"MOVE_MOUSE": "Двигать мышь (если выкл.)",
++				"SCROLL": "Прокрутка*"
++			},
++			"LEFT": "Левый",
++			"RIGHT": "Правый",
++			"CHORD": "Комбинация",
++			"CHORD_ADD_INPUT": "Добавить кнопку",
++			"CHORD_INPUT_HAND": "Рука",
++			"COMPONENT": "Тип срабатывания",
++			"SUBPATH": "Кнопка / ось",
++			"THRESHOLD": "Порог срабатывания"
++		},
++		"BROWSE_ONLINE_CATALOG": "Онлайн-каталог...",
++		"BROWSE_SKYMAPS": "Выбрать фон (SkyMap)",
++		"CAPTURE_METHOD": "Метод захвата экрана",
++		"CAPTURE_METHOD_HELP": "Поменяйте, если экраны чёрные или мерцают",
++		"COLOR_KEYING": "Хромакей",
++		"COLOR_PALETTE": "Цветовая тема",
++		"COLOR_PALETTE_HELP": "Нажмите для выбора темы",
++		"COLOR_PALETTES": "Цветовые темы",
++		"COLOR_PALETTE_CURRENT": "Текущая тема.",
++		"COLOR_PALETTE_CUSTOM_URL": "Добавить свою тему!",
++		"COLOR_PALETTE_CUSTOM_URL2": "Открыть инструкцию.",
++		"COLOR_PALETTE_ACTIVATE": "Применить тему.",
++		"CLEAR_PIPEWIRE_TOKENS": "Сбросить токены PipeWire",
++		"CLEAR_PIPEWIRE_TOKENS_HELP": "Запросить выбор экранов при следующем запуске",
++		"CLEAR_SAVED_STATE": "Сбросить сохранённые позиции",
++		"CLEAR_SAVED_STATE_HELP": "Сбросить наборы и позиции окон",
++		"CLICK_FREEZE_TIME_MS": "Задержка клика (мс)",
++		"CLICK_FREEZE_TIME_MS_HELP": "Помогает точнее делать двойной клик",
++		"CLOCK_12H": "12-часовой формат",
++		"CONTROLS": "Управление",
++		"CUSTOM_OVERLAYS": "Свои оверлеи",
++		"DELETE_ALL_CONFIGS": "Удалить все настройки",
++		"DELETE_ALL_CONFIGS_HELP": "Удалить все файлы из conf.d",
++		"DOUBLE_CURSOR_FIX": "Фикс двойного курсора",
++		"DOUBLE_CURSOR_FIX_HELP": "Включите, если видите 2 курсора",
++		"DEFAULT_OVERLAY_SCALE": "Размер окон по умолчанию",
++		"DEFAULT_OVERLAY_SCALE_HELP": "Масштаб новых окон.",
++		"DEFAULT_CURVATURE": "Изгиб окон по умолчанию",
++		"DEFAULT_OPACITY": "Прозрачность по умолчанию",
++		"DEFAULT_POSITIONING": "Позиционирование по умолчанию",
++		"OVERLAY_DEFAULTS_HELP": "Только для новых окон",
++		"ENABLED": "Включено",
++		"FEATURES": "Функции",
++		"FOCUS_FOLLOWS_MOUSE_MODE": "Двигать мышь при касании курка",
++		"HANDSFREE_POINTER": "Режим без контроллеров",
++		"HANDSFREE_POINTER_HELP": "Использовать взгляд/голову, если контроллеры не отслеживаются.",
++		"HANDSFREE_ALT_TAB": "Переключатель окон взглядом",
++		"HANDSFREE_ALT_TAB_HELP": "Удерживайте Super+X и наведите на окно.",
++		"DIAGNOSTICS": {
++			"CPU_ACCESSIBLE_VRAM": "Доступная CPU видеопамять: {NUM} МиБ",
++			"TITLE": "Диагностика",
++			"ENABLE_REBAR": "Включите Resizable BAR в BIOS для лучшей производительности в VR"
++		},
++		"DIAGNOSTICS_REASON": {
++			"PACTL": "Нужен для управления звуком и микрофоном",
++			"CAGE": "Рекомендуется для совместимости с некоторыми X11-приложениями",
++			"XWAYLAND_SATELLITE": "Нужен для запуска X11-приложений в нативном режиме",
++			"XDG_OPEN": "Нужен для открытия ссылок и игр Steam"
++		},
++		"SHOW_GRAB_HELP": "Подсказки при захвате",
++		"SHOW_USERNAME": "Показывать имя пользователя",
++		"INPUT_EMULATION_METHOD": "Метод эмуляции ввода",
++		"INPUT_EMULATION_METHOD_HELP": "Поменяйте, если мышь или клавиатура не работают.",
++		"INPUT_CAPTURE_METHOD": "Перехват физической мыши/клавиатуры",
++		"INPUT_CAPTURE_METHOD_HELP": "Super+Z: переключить ввод между WayVR и ПК\nSuper+X: переключить окно",
++		"INPUT_PROFILES": "Настроить кнопки контроллеров",
++		"INPUT_PROFILES_HELP": "Бинды контроллеров OpenXR",
++		"INVERT_SCROLL_DIRECTION_X": "Инвертировать горизонтальную прокрутку",
++		"INVERT_SCROLL_DIRECTION_Y": "Инвертировать вертикальную прокрутку",
++		"LENS_SEPARATION_MM": "Межзрачковое расстояние (мм)",
++		"KEYBOARD_MIDDLE_CLICK": "Средний клик на клавиатуре",
++		"KEYBOARD_MIDDLE_CLICK_HELP": "Модификатор при наборе фиолетовым лазером",
++		"KEYBOARD_MODEL": "Модель клавиатуры",
++		"KEYBOARD_LAYOUT": "Раскладка клавиатуры",
++		"ACTIVE_LIST": "Активные",
++		"AVAILABLE_LIST": "Доступные",
++		"OPTION": {
++			"CUSTOM": "Своё",
++			"ANCHORED_HELP": "Двигается вместе с набором. Рекомендуется.",
++			"FLOATING_HELP": "Двигается независимо от набора.",
++			"STATIC_HELP": "Остаётся на месте в мире.",
++			"AUTO": "Авто",
++			"AUTO_HELP": "ScreenCopy GPU если поддерживается,\nиначе PipeWire GPU.",
++			"EYE_ONLY": "Лазер глазами",
++			"EYE_PINCH": "Глаза + щипок",
++			"HMD_ONLY": "Лазер головой",
++			"HMD_PINCH": "Голова + щипок",
++			"NONE": "Выключено",
++			"NONE_INPUT_HELP": "Не эмулировать мышь и клавиатуру.",
++			"NONE_INPUT_CAPTURE_HELP": "Не перехватывать физическую мышь/клавиатуру.",
++			"PIPEWIRE_HELP": "Быстрый GPU-захват (стандарт).",
++			"PW_FALLBACK_HELP": "Медленный метод через CPU.",
++			"SCREENCOPY_GPU_HELP": "Быстрый захват для wlroots.",
++			"SCREENCOPY_HELP": "Медленный захват для wlroots.",
++			"UINPUT": "Эмуляция устройства (uinput)",
++			"UINPUT_HELP": "Стандартная эмуляция мыши и клавиатуры.",
++			"EVDEV_HELP": "Прямой захват устройств (нужна группа input).",
++			"WL_VIRTUAL": "Виртуальный ввод Wayland",
++			"WL_VIRTUAL_HELP": "Не работает на KDE, GNOME и COSMIC.",
++			"STT_WHISPER": "Whisper (локально)",
++			"STT_WEB_API": "Web API"
++		},
++		"SELECT_TIMEZONE": "Часовой пояс",
++		"SOUND": "Звук",
++		"KEYBOARD_SOUND_ENABLED": "Звуки клавиатуры",
++		"LANGUAGE": "Язык",
++		"LEFT_HANDED_MOUSE": "Мышь для левши",
++		"LEFT_HANDED_MOUSE_HELP": "Меняет местами ЛКМ и ПКМ",
++		"LONG_PRESS_DURATION": "Длительность долгого нажатия",
++		"APPEARANCE": "Внешний вид",
++		"MISC": "Разное",
++		"MIDDLE_GRABS_SINGLE": "СКМ хватает одно окно",
++		"MIDDLE_GRABS_SINGLE_HELP": "Захват фиолетовым лазером двигает только одно окно",
++		"NOTIFICATIONS_ENABLED": "Показывать уведомления",
++		"NOTIFICATIONS_SOUND_ENABLED": "Звук уведомлений",
++		"NOT_SUPPORTED": "Не поддерживается",
++		"NO_SKYMAPS_FOUND": "Фоны не найдены",
++		"OPAQUE_BACKGROUND": "Непрозрачный фон",
++		"OPEN_CUSTOMIZATION_GUIDE": "Открыть руководство в браузере",
++		"OVERLAYS": "Оверлеи",
++		"POINTER_ACCELERATION": "Ускорение мыши",
++		"POINTER_ACCELERATION_HELP": "Вкл: адаптивное ускорение\nВыкл: постоянная скорость",
++		"POINTER_LERP_FACTOR": "Сглаживание указателя",
++		"POINTER_SPEED": "Скорость мыши",
++		"REQUIRES_RESTART": "Требуется перезапуск",
++		"RESET_PLAYSPACE": "Сбросить смещение игрока",
++		"RESET_PLAYSPACE_HELP": "Сбросить смещение игровой зоны.",
++		"SAVE_PLAYSPACE_CENTER": "Сохранить центр зоны",
++		"SAVE_PLAYSPACE_CENTER_HELP": "Запомнить текущую позицию как центр.",
++		"RESET_PLAYSPACE_CENTER": "Сбросить центр зоны",
++		"RESET_PLAYSPACE_CENTER_HELP": "Удалить сохранённый центр.",
++		"RESTART_WAYVR": "Перезапустить WayVR",
++		"CLOSE_WAYVR": "Закрыть WayVR",
++		"ROUND_MULTIPLIER": "Скругление углов",
++		"SCREEN_RENDER_DOWN": "Снижать разрешение при отрисовке",
++		"SCREEN_RENDER_DOWN_HELP": "Уменьшает лесенки на экранах высокого разрешения",
++		"SCROLL_SPEED": "Скорость прокрутки",
++		"SELECT_VARIANT": "Выбрать вариант",
++		"SNAP_ANGLE_DEG": "Шаг привязки угла",
++		"SNAP_ANGLE_DEG_HELP": "Выравнивание окон по углу при захвате.",
++		"ENABLE_WATCH": "Включить часы",
++		"SETS_ON_WATCH": "Наборы на часах",
++		"SKYBOX": "Фон (SkyMap)",
++		"SKYMAP_ALREADY_DOWNLOADED": "Этот фон уже скачан.",
++		"SPACE_DRAG": "Перемещение игрока",
++		"SPACE_DRAG_MULTIPLIER": "Множитель перемещения",
++		"SPACE_DRAG_AFFECTS_WORLD": "Оставлять оверлеи на месте при перемещении",
++		"SPACE_DRAG_UNLOCKED": "Перемещение по всем осям",
++		"SPACE_GRAVITY_DAMPING": "Затухание",
++		"SPACE_GRAVITY_DAMPING_HELP": "Замедление движения в воздухе.",
++		"SPACE_GRAVITY_FLING_STRENGTH": "Сила броска",
++		"SPACE_GRAVITY_FLING_STRENGTH_HELP": "Сила инерции после отпускания.",
++		"SPACE_GRAVITY_GRAVITY": "Гравитация",
++		"SPACE_GRAVITY_GRAVITY_HELP": "Сила притяжения вниз (0.0 — нет гравитации).",
++		"SPACE_GRAVITY_GROUND_FRICTION": "Трение о пол",
++		"SPACE_GRAVITY_GROUND_FRICTION_HELP": "Трение при касании пола.",
++		"SPACE_GRAVITY_FLOOR_HEIGHT": "Высота пола",
++		"SPACE_GRAVITY_FLOOR_HEIGHT_HELP": "Уровень Y пола.",
++		"SPACE_ROTATE_UNLOCKED": "Поворот по всем осям",
++		"ROTATIONS": "Повороты шлема",
++		"SESSION_TIME": "Время сессии",
++		"STATISTICS": "Статистика",
++		"TROUBLESHOOTING": "Решение проблем",
++		"UI_GRADIENT_INTENSITY": "Интенсивность градиента",
++		"UPRIGHT_SCREEN_FIX": "Фикс вертикальных экранов",
++		"UPRIGHT_SCREEN_FIX_HELP": "Исправляет ориентацию на некоторых рабочих столах",
++		"USE_PASSTHROUGH": "Сквозная камера (Passthrough)",
++		"USE_PASSTHROUGH_HELP": "Использовать passthrough, если поддерживается",
++		"USE_SKYBOX": "Показывать фон (SkyMap)",
++		"USE_SKYBOX_HELP": "Показывать фон, если нет игры или passthrough",
++		"VARIOUS": "Разное",
++		"WATCH": "Часы",
++		"WATCH_VIEW_ANGLE": "Угол видимости часов",
++		"WATCH_VIEW_ANGLE_HELP": "Насколько сильно поворачивать запястье",
++		"WHISPER": {
++			"NEED_TO_DOWNLOAD_MODEL": "Нужно скачать модель распознавания речи.\nСкачать сейчас?",
++			"REMOVE_UNUSED_MODELS": "Удалить скачанные модели Whisper?"
++		},
++		"WHISPER_MODEL": "Модель распознавания речи",
++		"WHISPER_MODEL_HELP": "Большие модели точнее, но занимают больше VRAM.",
++		"SPEECH_TO_TEXT": "Голос в текст",
++		"WHISPER_GPU_SELECT": "Выбор GPU",
++		"STT_PROVIDER": "Провайдер речи в текст",
++		"STT_PROVIDER_HELP": "Способ распознавания речи",
++		"TUTORIAL": "Обучение",
++		"GRID_OPACITY": "Прозрачность сетки пола",
++		"GRID_OPACITY_HELP": "Прозрачность сетки при включённом фоне",
++		"XWAYLAND_BY_DEFAULT": "Запускать приложения в режиме совместимости",
++		"SAVE": "Сохранить",
++		"CANCEL": "Отмена"
++	},
++	"APPLICATION_LAUNCHER": "Запуск приложений",
++	"APPLICATION_STARTED": "Приложение запущено",
++	"APPLICATIONS": "Приложения",
++	"AUDIO": {
++		"SWITCH_TO_THIS_DEVICE": "Переключиться на это устройство",
++		"AUTO_SWITCH_TO_VR_AUDIO": "Авто-переключение на звук VR",
++		"CARDS": "Звуковые карты",
++		"FAILED_TO_SWITCH_MICROPHONE": "Не удалось переключить микрофон",
++		"MICROPHONE_SET_SUCCESSFULLY": "Микрофон переключён",
++		"MICROPHONES": "Микрофоны",
++		"NO_VR_MICROPHONE_SWITCH_MANUALLY": "VR-микрофон не найден. Выберите вручную.",
++		"NO_VR_SPEAKERS_FOUND_SWITCH_MANUALLY": "VR-динамики не найдены. Выберите вручную.",
++		"SELECT_AUDIO_CARD_PROFILE": "Профиль звуковой карты",
++		"SETTINGS": "Настройки звука",
++		"SPEAKERS": "Динамики",
++		"SPEAKERS_SET_SUCCESSFULLY": "Динамики переключены",
++		"VOLUME": "Громкость"
++	},
++	"CLOSE_WINDOW": "Закрыть окно",
++	"CREATION_DATE": "Дата создания",
++	"DEBUG_INFO": "Отладка",
++	"DISPLAY_BRIGHTNESS": "Яркость экрана",
++	"DONATE": {
++		"SUPPORT_US": "Поддержать WayVR",
++		"DESCRIPTION": "WayVR развивается силами небольшой команды разработчиков.",
++		"THANK_YOU_WAYVR": "Спасибо от команды WayVR!",
++		"BUTTON_TOOLTIP": "Поддержать на Open Collective",
++		"CURRENT_SUPPORTERS": "Поддержавшие",
++		"BROUGHT_TO_YOU_VARIANTS_OFTEN": "При поддержке {USER}",
++		"BROUGHT_TO_YOU_VARIANTS_RARE": "При поддержке {USER}",
++		"BROUGHT_TO_YOU_VARIANTS_VERY_RARE": "При поддержке {USER}"
++	},
++	"DOWNLOAD": "Скачать",
++	"DOWNLOADER": "Загрузчик",
++	"WELCOME": {
++		"ALL_SET": "Всё готово!",
++		"BASICS": "Эти основы помогут быстро освоить WayVR.",
++		"CENTER_MARKER": "Центральный маркер появляется перед вами при центрировании.",
++		"DOUBLE_PRESS_TO_TOGGLE": "Нажмите Menu на левом контроллере, чтобы открыть или скрыть мониторы.",
++		"SHOWHIDE_TOGGLE_HELP": "Открыть/скрыть мониторы: кнопка Menu на левом контроллере.\nПеремещение игрока: двойное нажатие правого стика.",
++		"FEATURES_DOCUMENTATION": "Подробная документация:",
++		"FINISH_TUTORIAL": "Завершить обучение",
++		"GRAB_KBD": "Возьмите клавиатуру, чтобы передвинуть весь набор.",
++		"GRAB_OVERLAY": "Возьмите любое окно отдельно, чтобы переместить его.",
++		"GREETING": "Привет!",
++		"GUIDE_INTRO": "Краткое знакомство с управлением.",
++		"LASER_COLORS": "Цвета лазера",
++		"LASER_FUNCTIONALITY": "Цвет лазера определяет тип клика (ЛКМ / ПКМ / СКМ).",
++		"LAST_PAGE_INFO": "Это обучение больше не появится после последней страницы.",
++		"LOOK_AT_LEFT_WRIST": "Посмотрите на левое запястье — там часы.",
++		"MIDDLE_CLICK_MODE_PURPLE_LASER": "Средний клик: фиолетовый лазер",
++		"MOVING_YOUR_SET": "Перемещение окон",
++		"NEXT_BUTTON": "Нажмите Далее для продолжения.",
++		"REGULAR_MODE_BLUE_LASER": "Обычный клик: синий лазер",
++		"REPOSITION_THIS_WINDOW_BY_GRABBING": "Передвиньте окно кнопкой хвата (Grip).",
++		"RIGHT_CLICK_MODE_ORANGE_LASER": "Правый клик: оранжевый лазер",
++		"THANKS_FOR_INSTALLING": "Спасибо за установку WayVR!",
++		"WATCH": "Часы",
++		"WORKING_SET": "Рабочий набор",
++		"SHOW_HIDE_RECENTER": "Показать/скрыть/центрировать"
++	},
++	"DOWNLOAD_AGAIN": "Скачать снова",
++	"DOWNLOADING_FILE": "Скачивание файла...",
++	"FAILED_TO_LAUNCH_APPLICATION": "Не удалось запустить приложение:",
++	"GAME_LAUNCHED": "Игра запущена",
++	"GAME_LIST": {
++		"NO_GAMES_FOUND": "Игры не найдены",
++		"RUNNING_GAMES_LIST": "Запущенные игры"
++	},
++	"GAMES": "Игры",
++	"GENERAL_SETTINGS": "Общие настройки",
++	"GETTING_STARTED": "Начало работы",
++	"HEIGHT": "Высота",
++	"HELLO": "Привет!",
++	"HELLO_USER": "Привет, {USER}!",
++	"HIDE": "Скрыть",
++	"HOME_SCREEN": "Главная",
++	"MODIFICATION_DATE": "Дата изменения",
++	"MONADO_RUNTIME": "Рантайм Monado",
++	"LOADING": "Загрузка...",
++	"POPUP_ADD_DISPLAY": {
++		"RESOLUTION": "Разрешение"
++	},
++	"POWER_OPTIONS": {
++		"TITLE": "Питание ПК",
++		"SHUTDOWN": "Выключить ПК",
++		"SUSPEND": "Спящий режим",
++		"NOT_SUPPORTED": "Требуется systemd или elogind.",
++		"SHUTDOWN_ARE_YOU_SURE": "Вы уверены, что хотите выключить компьютер?",
++		"SUSPEND_ARE_YOU_SURE": "Вы уверены, что хотите перевести компьютер в сон?"
++	},
++	"PROCESS": {
++		"FORCE_KILL": "Завершить принудительно",
++		"STOP": "Остановить"
++	},
++	"PROCESS_LIST": "Список процессов",
++	"REFRESH": "Обновить",
++	"RESET_SPACE_DRAG": "Сбросить перемещение",
++	"REMOVE": "Удалить",
++	"APPLY": "Применить",
++	"RELOAD_FROM_DISK": "Перезагрузить с диска",
++	"SETTINGS": "Настройки",
++	"SHOW": "Показать",
++	"TARGET_PATH": "Путь",
++	"TERMINATE_PROCESS": "Завершить процесс",
++	"VERSION": "Версия",
++	"WIDTH": "Ширина",
++	"PINNED_APPS": "Закреплённые приложения",
++	"SAVED_TO_FAVOURITES": "Добавлено в закреплённые",
++	"ADD_TO_FAVOURITES": "Закрепить",
++	"ADD_TO_FAVOURITES_HINT": "Закрепить на панели приложений",
++	"REMOVE_FROM_FAVOURITES": "Открепить",
++	"EMPTY": "Пусто",
++	"INSTALLED": "Установлено",
++	"NOT_INSTALLED": "Не установлено",
++	"YES": "Да",
++	"NO": "Нет"
++}
+diff --git a/uidev/assets/lang/ru.json b/uidev/assets/lang/ru.json
+new file mode 100644
+index 0000000..bb689e9
+--- /dev/null
++++ b/uidev/assets/lang/ru.json
+@@ -0,0 +1,9 @@
++{
++	"BAR": {
++		"OPACITY": "Прозрачность",
++		"ADDITIVE": "Аддитивный"
++	},
++	"TESTBED": {
++		"HELLO_WORLD": "Привет, мир! Это переведённый текст I18n."
++	}
++}
+diff --git a/wayvr/src/assets/lang/ru.json b/wayvr/src/assets/lang/ru.json
+new file mode 100644
+index 0000000..920ec8c
+--- /dev/null
++++ b/wayvr/src/assets/lang/ru.json
+@@ -0,0 +1,187 @@
++{
++	"DEFINITIONS": {
++		"ANCHORED": "Закреплён",
++		"FLOATING": "Плавающий",
++		"STATIC": "Статичный",
++		"SET": "Набор",
++		"WATCH": "Часы",
++		"DASHBOARD": "Меню",
++		"EDIT_MODE": "Редактирование",
++		"MIRROR": "Экран",
++		"SETTINGS": "Настройки",
++		"KEYBOARD": "Клавиатура",
++		"TASKBAR": "Панель задач",
++		"FEATURES": "Функции",
++		"OVERLAY": "Оверлей"
++	},
++	"ANCHOR": {
++		"CENTER": "Центр"
++	},
++	"BAR": {
++		"ADD_MIRROR": "Добавить экран",
++		"ADD_NEW_SET": "Новый набор",
++		"ADD_PASSTHRU": "Добавить окно сквозной камеры",
++		"CLOSE_APP": "Закрыть приложение",
++		"CLOSE_OVERLAY": "Закрыть оверлей",
++		"DELETE_CURRENT_SET": "Удалить текущий набор",
++		"EDIT_MODE_TOGGLE": "Режим редактирования",
++		"FORCE_CLOSE_APP": "Принудительно закрыть",
++		"HANDSFREE": {
++			"EYE_ONLY": "Лазер глазами",
++			"EYE_TRACKING": "Глаза + щипок",
++			"HMD": "Шлем + щипок",
++			"HMD_ONLY": "Лазер шлемом",
++			"NONE": "Выкл",
++			"TITLE": "Управление без контроллеров"
++		},
++		"RELOAD_FROM_DISK": "Перезагрузить XML с диска",
++		"RESET_POSITION": "Сбросить позицию",
++		"TOGGLE_VISIBILITY": "Показать / скрыть"
++	},
++	"DEFAULT": "По умолчанию",
++	"DISABLED": "Отключено",
++	"DONE": "Готово",
++	"EDIT_MODE": {
++		"ADJUST_CURVATURE": "Изогнуть экран",
++		"ALIGN_TO_HMD": "Выровнять по шлему",
++		"ALPHA_BLEND_MODE": "Режим прозрачности",
++		"ANGLE_FADE": "Затухание под углом",
++		"ANGLE_FADE_HELP": "Затухать, если не смотришь на окно",
++		"BLENDING_ADDITIVE": "Аддитивное смешивание",
++		"BLOCK_INPUT": "Блокировать ввод в игру",
++		"CURVATURE": "Изгиб",
++		"DELETE": "Удерживайте для удаления из набора",
++		"DISABLE_GRAB": "Запретить захват",
++		"GLOBAL": "Всегда видим",
++		"HINT_POINT_WINDOW": "Наведите на окно, чтобы изменить параметры.\nКогда закончите, выйдите из редактирования кнопкой справа.",
++		"INTERPOLATION": "Сглаживание",
++		"KEYBOARD": "Клавиатура",
++		"LEAVE": "Выйти из редактирования",
++		"LOCK_INTERACTION": "Заблокировать нажатия",
++		"MOUSE": {
++			"FLIP180": "Отразить 180°",
++			"FLIP270": "Отразить 270°",
++			"FLIP90": "Отразить 90°",
++			"FLIPPED": "Отражено",
++			"NORMAL": "Обычно",
++			"ROTATE180": "Повернуть 180°",
++			"ROTATE270": "Повернуть 270°",
++			"ROTATE90": "Повернуть 90°",
++			"TITLE": "Настройка мыши",
++			"WRONG_SCREEN_SELECTION_HELP": "Если курсор двигается на другом экране,\nзначит выбран не тот монитор."
++		},
++		"MOVE_PRESS_AND_DRAG": "Переместить (зажать и тянуть)",
++		"OPACITY": "Прозрачность",
++		"POS_ANCHORED": "Закреплён: двигается вместе с набором.",
++		"POS_FLOATING": "Плавающий: двигается отдельно.",
++		"POS_HAND_L": "Следовать за левой рукой.",
++		"POS_HAND_R": "Следовать за правой рукой.",
++		"POS_HMD": "Следовать за шлемом.",
++		"POS_STATIC": "Статичный: не зависит от наборов и центровки.",
++		"POSITIONING": "Позиционирование",
++		"RESIZE_PRESS_AND_DRAG": "Размер (зажать и тянуть)",
++		"RESIZE_CORNER": "Тяните для изменения размера",
++		"STEREO_3D_MODE": {
++			"ADJUST_MOUSE": "Настроить мышь",
++			"FULL_FRAME": "Полное 3D",
++			"FULL_FRAME_BAT": "Полный-BAT",
++			"FULL_FRAME_SBS": "Полный-SBS",
++			"FULL_FRAME_TAB": "Полный-TAB",
++			"SPLIT_BOTTOM_TOP": "СНИЗУ→ВВЕРХ",
++			"SPLIT_LEFT_RIGHT": "СЛЕВА→НАПРАВО",
++			"SPLIT_RIGHT_LEFT": "СПРАВА→НАЛЕВО",
++			"SPLIT_TOP_BOTTOM": "СВЕРХУ→ВНИЗ",
++			"TITLE": "Режим 3D Стерео"
++		}
++	},
++	"ALTTAB": {
++		"RELEASE_TO_FOCUS": "Наведите на окно и отпустите Super для фокуса.",
++		"WHILE_AIMING": "При наведении",
++		"CLICK": "Клик VR-указателем",
++		"GRABALL": "Двигать весь набор",
++		"GRAB": "Двигать одно окно",
++		"DASH": "Открыть/скрыть меню",
++		"EDIT": "Режим редактирования",
++		"KEYBOARD": "Клавиатура",
++		"SET": "Переключить набор",
++		"RECENTER": "Показать/скрыть/центрировать",
++		"GENERAL_BINDS": "Общие действия",
++		"TOGGLE_CAPTURE": "Вернуть управление на ПК",
++		"FOCUS_MODE": "Режим фокуса (удерж. Super)",
++		"CLOSE": "Закрыть окно",
++		"MOUSE": "Обычная мышь и колесо тоже работают как VR-указатель"
++	},
++	"GRAB": {
++		"ADJUST_DISTANCE": "Ближе / дальше",
++		"ADJUST_SIZE": "Размер",
++		"GRABBING_ANCHORED": "Закреплённые окна двигаются вместе с набором.",
++		"GRABBING_ANCHORED_EDIT": "Окно будет привязано к центру.",
++		"GRABBING_FLOATING": "Плавающее окно остаётся на месте до центровки.",
++		"GRABBING_FOLLOW": "Окно следует за выбранным устройством.",
++		"GRABBING_STATIC": "Статичное окно не двигается при центровке.",
++		"GRABBING_WATCH": "Чтобы сменить руку, поднесите часы вперёд и возьмите другой рукой.",
++		"UNRESTRICTED_MOVEMENT": "Свободное перемещение"
++	},
++	"SCREENCAST": {
++		"PENDING": "Подождите...",
++		"QUEUED": "Ожидание подтверждения другого экрана.",
++		"WAITING_FOR_USER_DESC": "Подтвердите выбор экрана в окне на рабочем столе:",
++		"WAITING_FOR_USER": "Проверьте окно выбора экрана на рабочем столе.",
++		"FAIL": "Не удалось запустить захват экрана."
++	},
++	"TOAST": {
++		"TITLE_SCREENCAST_FAIL": "Ошибка захвата экрана!",
++		"CANNOT_ADD_SET": "Нельзя добавить набор!",
++		"CANNOT_REMOVE_SET": "Нельзя удалить набор!",
++		"STEAMVR_DASH_TITLE": "Открыто меню SteamVR",
++		"STEAMVR_DASH_TEXT": "Закройте меню SteamVR, чтобы пользоваться WayVR.",
++		"WAYVR_RUNNING_TITLE": "WayVR запущен!",
++		"WAYVR_RUNNING_TEXT": "Посмотрите на левое запястье (часы) или нажмите Menu на левом контроллере.",
++		"DEFAULT_TITLE": "Уведомление",
++		"EMPTY_SET": "Пустой набор!",
++		"ERROR": "Ошибка",
++		"FIXING_FLOOR_IN_X_SECS": "Калибровка пола через {SECONDS} сек...",
++		"LAST_EXISTING_SET": "Это последний оставшийся набор.",
++		"LETS_ADD_OVERLAYS": "Добавьте окна с панели задач!",
++		"MAXIMUM_SETS_REACHED": "Достигнут лимит наборов.",
++		"NO_KEYMAPS_CONFIGURED": "Раскладки клавиатуры не настроены",
++		"NO_KEYMAPS_CONFIGURED_HELP": "Настройте раскладки на wayvr.org",
++		"NO_SET_SELECTED": "Набор не выбран.",
++		"ONE_CONTROLLER_ON_FLOOR": "Положите один контроллер на пол!"
++	},
++	"WATCH": {
++		"ADD_NEW_SET": "Новый набор",
++		"CLEANUP_MIRRORS": "Удалить скрытые\nзеркала экранов",
++		"DASHBOARD": "Меню WayVR",
++		"EDIT_MODE": "Редактирование",
++		"FIX_FLOOR": "Высота пола",
++		"LONG_PRESS_TO_DELETE_SET": "Удерживайте для удаления",
++		"RECENTER": "Центрировать",
++		"SWITCH_TO_SET": "Переключить набор",
++		"TOGGLE_FOR_CURRENT_SET": "Показать/скрыть в наборе"
++	},
++	"WHISPER": {
++		"TRANSCRIBE": "Удерживайте для диктовки текста",
++		"PASTE": "Скопировать текст",
++		"PASTE_AND_GO": "Скопировать и вставить (Ctrl+V)",
++		"SEND_OSC": "Отправить в чатбокс VRChat",
++		"UNLOAD_AND_CLOSE": "Выгрузить модель и закрыть",
++		"MODEL_NOT_DOWNLOADED": "Голосовой ввод не настроен!",
++		"DOWNLOAD_GUIDANCE": "Настройте распознавание речи в Настройках → Функции.",
++		"INITIAL_TEXT": "Зажмите кнопку микрофона для диктовки...",
++		"INIT_ERROR": "Ошибка запуска Whisper",
++		"ENTER_KEY": "Enter",
++		"LANGUAGE": "Язык речи",
++		"AUTO": "Авто"
++	},
++	"NOTIFICATION": {
++		"COUD_NOT_CONNECT_TO_VR_RUNTIME": "Не удалось подключиться к VR-рантайму.",
++		"NOT_RUNNING_XR_VR": "Убедитесь, что WiVRn, Monado или SteamVR запущен.",
++		"NOT_RUNNING_VR": "Убедитесь, что WiVRn, Monado или SteamVR запущен.",
++		"NOT_RUNNING_XR": "Убедитесь, что WiVRn или Monado запущен.",
++		"INVALID_ARGS": "Проверьте параметры запуска.",
++		"SELECT_SCREEN_CAST_FOR": "Выберите экран для {DISPLAY}",
++		"CANNOT_CAPTURE_KBD_MOUSE": "Нет доступа к перехвату клавиатуры/мыши!\nДобавьте пользователя в группу input.",
++		"WE_ARE_GRABBING": "Клавиатура и мышь захвачены WayVR!\nНажмите Super+Z для возврата."
++	}
++}
+diff --git a/wayvr/src/overlays/keyboard/layout.rs b/wayvr/src/overlays/keyboard/layout.rs
+index 5837dc0..1717e33 100644
+--- a/wayvr/src/overlays/keyboard/layout.rs
++++ b/wayvr/src/overlays/keyboard/layout.rs
+@@ -121,9 +121,14 @@ impl Layout {
+             button_state = KeyButtonData::KeymapSwitch {
+                 layouts: keyboard_layouts.to_vec(),
+             };
+-            let layout_name = keymap
++            let raw_name = keymap
+                 .as_ref()
+-                .map_or("Layout", |m| m.get_layout_code().as_ref());
++                .map_or("EN", |m| m.get_layout_code().as_ref());
++            let layout_name = match raw_name.to_ascii_lowercase().as_str() {
++                "wayland" | "us" | "en" => "EN".to_string(),
++                "ru" => "RU".to_string(),
++                other => other.to_ascii_uppercase(),
++            };
+             return Some(KeyData {
+                 label: vec![layout_name.into()],
+                 button_state,
+diff --git a/wlx-common/src/config.rs b/wlx-common/src/config.rs
+index 784643a..87f2fce 100644
+--- a/wlx-common/src/config.rs
++++ b/wlx-common/src/config.rs
+@@ -115,10 +115,10 @@ pub enum AltModifier {
+ 
+ #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, AsRefStr, EnumString, EnumProperty, VariantArray)]
+ pub enum HandsfreePointer {
++	#[default]
+ 	#[strum(props(Translation = "APP_SETTINGS.OPTION.NONE"))]
+ 	None,
+ 	#[strum(props(Translation = "APP_SETTINGS.OPTION.HMD_PINCH", Backend = "OpenXR"))]
+-	#[default]
+ 	Hmd,
+ 	#[strum(props(Translation = "APP_SETTINGS.OPTION.HMD_ONLY"))]
+ 	HmdOnly,
+-- 
+2.56.1
+

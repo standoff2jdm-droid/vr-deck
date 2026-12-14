@@ -283,11 +283,17 @@ class OscBridgeEngine:
             self._log(f"[{source}] live HR active: {bpm} BPM")
 
     def _on_hr_status(self, source: str, status: str) -> None:
+        clean = status
+        low = status.lower()
+        if "unlikely error" in low or "device_confirm_passkey" in low or "not permitted" in low:
+            clean = "Pair band in Bluetooth settings"
+        elif "inprogress" in low or "in progress" in low:
+            clean = "Bluetooth busy, retrying..."
         with self._lock:
             prev = self._hr_state.get("status")
-            self._hr_state["status"] = status
-        if status and status != prev and status not in {"scanning", "connecting", "authenticating", "disconnected", "ok"}:
-            self._log(f"[{source}] status: {status}")
+            self._hr_state["status"] = clean
+        if clean and clean != prev and clean not in {"scanning", "connecting", "authenticating", "disconnected", "ok"}:
+            self._log(f"[{source}] status: {clean}")
 
     def _start_miband7_source(self, mac: str, auth_key_hex: str) -> None:
         try:

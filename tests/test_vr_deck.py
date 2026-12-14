@@ -175,7 +175,7 @@ def test_config_roundtrip_and_i18n_parity(tmp_path):
 def test_bundled_patches_preflight_and_compact_script(tmp_path):
     wayvr_patches = get_bundled_wayvr_patches()
     wivrn_patches = get_bundled_wivrn_patches()
-    assert len(wayvr_patches) == 3
+    assert len(wayvr_patches) == 4
     assert len(wivrn_patches) == 2
 
     results = run_preflight_checks(AppConfig())

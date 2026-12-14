@@ -344,6 +344,10 @@ class HeadsetBatteryMonitor:
     """Query live HMD battery status from WiVRn via libmonado_wivrn.so.25."""
 
     LIB_CANDIDATES = (
+        os.path.expanduser("~/.local/lib/wivrn/libmonado_wivrn.so.25"),
+        os.path.expanduser("~/.local/lib/wivrn/libmonado_wivrn.so"),
+        os.path.expanduser("~/.local/lib64/wivrn/libmonado_wivrn.so.25"),
+        os.path.expanduser("~/.local/lib64/wivrn/libmonado_wivrn.so"),
         "/usr/lib/wivrn/libmonado_wivrn.so.25",
         "/usr/lib/wivrn/libmonado_wivrn.so",
         "libmonado.so",
