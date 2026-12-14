@@ -87,6 +87,17 @@ def _pkg_hint(distro: str, arch_pkgs: str, fedora_pkgs: str, deb_pkgs: str) -> s
     return f"Install packages: {arch_pkgs}"
 
 
+def resolve_bin(name: str) -> Optional[str]:
+    """Resolve a binary in PATH or ~/.local/bin (important for .desktop launches)."""
+    found = shutil.which(name)
+    if found:
+        return found
+    local = Path.home() / ".local" / "bin" / name
+    if local.is_file() and os.access(local, os.X_OK):
+        return str(local)
+    return None
+
+
 def resolve_wayvr_bin(cfg: AppConfig) -> Optional[Path]:
     configured = Path(os.path.expanduser(cfg.wayvr_bin))
     if configured.is_file() and os.access(configured, os.X_OK):
@@ -119,17 +130,17 @@ def _read_active_openxr_runtime() -> Optional[str]:
 
 
 def _check_wivrn(distro: str) -> CheckResult:
-    srv = shutil.which("wivrn-server")
-    dash = shutil.which("wivrn-dashboard")
+    srv = resolve_bin("wivrn-server")
+    dash = resolve_bin("wivrn-dashboard")
     runtime = _read_active_openxr_runtime()
     if srv and dash:
         rt_note = f"OpenXR runtime: {runtime}" if runtime else "active_runtime.json not set yet"
-        status = "ok" if (not runtime or "wivrn" in runtime.lower()) else "warn"
+        status = "ok" if (runtime and "wivrn" in runtime.lower()) else "warn"
         return CheckResult(
             check_id="wivrn",
             title="WiVRn Server & Dashboard",
             status=status,
-            summary="Installed" + (" (OpenXR runtime active)" if status == "ok" else " (open dashboard once)"),
+            summary="Installed" + (" (OpenXR runtime active)" if status == "ok" else " (active_runtime.json missing)"),
             detail=f"wivrn-server: {srv}\nwivrn-dashboard: {dash}\n{rt_note}",
         )
     hint = _pkg_hint(distro, "wivrn-server wivrn-dashboard", "wivrn", "wivrn")
@@ -386,12 +397,14 @@ def _check_steam_vr() -> CheckResult:
         or "opencomposite" in openvr_text
     )
     layer = "xrizer" if xrizer else ("OpenComposite" if opencomp else "none detected")
+    runtime = _read_active_openxr_runtime()
+    rt_ok = bool(runtime and "wivrn" in runtime.lower())
     return CheckResult(
         check_id="steam",
         title="Steam & OpenVR->OpenXR",
-        status="ok" if (steam and (xrizer or opencomp)) else "warn",
-        summary=f"steam: {'OK' if steam else 'missing'} · Layer: {layer}",
-        detail=f"Steam: {steam or 'not found'}\nTranslation layer: {layer}",
+        status="ok" if (steam and (xrizer or opencomp) and rt_ok) else "warn",
+        summary=f"steam: {'OK' if steam else 'missing'} · Layer: {layer}" + ("" if rt_ok else " · OpenXR runtime unset"),
+        detail=f"Steam: {steam or 'not found'}\nTranslation layer: {layer}\nOpenXR runtime: {runtime or 'not set'}",
     )
 
 
@@ -442,11 +455,16 @@ def _check_slimevr(cfg: AppConfig) -> CheckResult:
 def detect_installed_software(cfg: AppConfig) -> dict[str, str]:
     """Auto-detect already installed VR software paths on the host."""
     found: dict[str, str] = {}
-    if shutil.which("wivrn-server") and shutil.which("wivrn-dashboard"):
-        found["wivrn"] = shutil.which("wivrn-server") or "wivrn-server"
+    srv = resolve_bin("wivrn-server")
+    dash = resolve_bin("wivrn-dashboard")
+    if srv and dash:
+        found["wivrn"] = srv
     wayvr = resolve_wayvr_bin(cfg)
     if wayvr is not None:
         found["wayvr"] = str(wayvr)
+    steam = shutil.which("steam")
+    if steam:
+        found["steam"] = steam
     for p in (Path("/opt/xrizer"), Path("/usr/lib/xrizer"), Path.home() / ".local/share/xrizer"):
         if (p / "bin" / "linux64" / "vrclient.so").is_file():
             found["xrizer"] = str(p)

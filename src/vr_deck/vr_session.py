@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 from .config import AppConfig, WIVRN_CONFIG_FILE, WIVRN_SESSION_SCRIPT, xdg_state_home
-from .preflight import detect_gpu_vendor, resolve_wayvr_bin
+from .preflight import detect_gpu_vendor, resolve_bin, resolve_wayvr_bin
 
 _GUI_LOCK_FD: Optional[int] = None
 
@@ -144,6 +144,12 @@ def render_compact_wivrn_session_sh(cfg: AppConfig) -> str:
         'u(){ systemctl --user stop "$1" 2>/dev/null || true; systemctl --user reset-failed "$1" 2>/dev/null || true; }',
     ]
     if cfg.auto_start_wayvr:
+        lines.append(
+            '[ -n "$WAYLAND_DISPLAY" ] && command -v gdbus >/dev/null 2>&1 && '
+            'gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop '
+            '--method org.freedesktop.DBus.Properties.Get org.freedesktop.portal.ScreenCast AvailableSourceTypes 2>/dev/null '
+            '| grep -q "uint32 0" && systemctl --user restart xdg-desktop-portal-gnome xdg-desktop-portal 2>/dev/null || true'
+        )
         lines.append(
             f'u wayvr-overlay.service; : >"$D/wayvr.log"; B={_sh_path_expr(cfg.wayvr_bin)}; [ -x "$B" ] || B=$(command -v wayvr || true); '
             '[ -n "$B" ] && [ -x "$B" ] && '
@@ -459,7 +465,7 @@ def start_external_osc_unit(vr_deck_exe: Optional[str] = None) -> tuple[bool, st
 def launch_wivrn_dashboard() -> tuple[bool, str]:
     if _pgrep_exact("wivrn-dashboard"):
         return True, "wivrn-dashboard is already running"
-    dash = shutil.which("wivrn-dashboard")
+    dash = resolve_bin("wivrn-dashboard")
     if not dash:
         return False, "wivrn-dashboard binary not found"
     try:

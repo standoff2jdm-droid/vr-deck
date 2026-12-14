@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..config import AppConfig
-from ..fork_builder import configure_vrchat_steam_launch_options
+from ..fork_builder import _ensure_wivrn_openxr_runtime, configure_vrchat_steam_launch_options
 from ..i18n import tr
 from ..osc_service import BridgeSnapshot
 from ..preflight import CheckResult, apply_rapl_permission_fix, open_wivrn_firewall_ports
@@ -47,6 +47,9 @@ class _QuickFixWorker(QThread):
             all_ok = all_ok and ok
             msgs.append(msg)
         if "steam" in self.failed_keys:
+            rt_msg = _ensure_wivrn_openxr_runtime()
+            if rt_msg:
+                msgs.append(rt_msg)
             ok, msg = configure_vrchat_steam_launch_options(lambda _s: None)
             all_ok = all_ok and ok
             msgs.append(msg)
