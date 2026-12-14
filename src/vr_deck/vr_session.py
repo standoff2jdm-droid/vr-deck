@@ -345,11 +345,48 @@ def _systemd_reset_stop(unit: str) -> None:
     subprocess.run(["systemctl", "--user", "reset-failed", unit], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
+def _ensure_screencast_portal() -> None:
+    """Restart xdg-desktop-portal if ScreenCast reports AvailableSourceTypes == 0 on Wayland."""
+    if not os.environ.get("WAYLAND_DISPLAY") or not shutil.which("gdbus"):
+        return
+    try:
+        probe = subprocess.run(
+            [
+                "gdbus",
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.portal.Desktop",
+                "--object-path",
+                "/org/freedesktop/portal/desktop",
+                "--method",
+                "org.freedesktop.DBus.Properties.Get",
+                "org.freedesktop.portal.ScreenCast",
+                "AvailableSourceTypes",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if probe.returncode == 0 and "uint32 0" in (probe.stdout or ""):
+            subprocess.run(
+                ["systemctl", "--user", "restart", "xdg-desktop-portal-gnome", "xdg-desktop-portal"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+                check=False,
+            )
+    except Exception:
+        pass
+
+
 def start_wayvr_overlay(cfg: AppConfig) -> tuple[bool, str]:
     wayvr_bin = resolve_wayvr_bin(cfg)
     if wayvr_bin is None:
         return False, "WayVR binary not found. Run setup in Getting Started."
 
+    _ensure_screencast_portal()
     log_file = wayvr_log_path()
     _systemd_reset_stop("wayvr-overlay.service")
     try:
