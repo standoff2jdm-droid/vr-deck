@@ -517,3 +517,45 @@ def test_rssi_monitor_dialog_smoke(monkeypatch):
     dlg.deleteLater()
     app.processEvents()
     os.environ.pop("QT_QPA_PLATFORM", None)
+
+
+def test_register_openvr_runtime(tmp_path):
+    from vr_deck.fork_builder import register_openvr_runtime
+
+    runtime_dir = tmp_path / "xrizer"
+    openvr_dir = tmp_path / "openvr"
+    vrpath = register_openvr_runtime(runtime_dir, openvr_dir=openvr_dir)
+    assert vrpath.is_file()
+    data = json.loads(vrpath.read_text(encoding="utf-8"))
+    assert data["runtime"] == [str(runtime_dir)]
+    assert data["version"] == 1
+
+
+def test_set_vrchat_launch_options_in_vdf():
+    from vr_deck.fork_builder import set_vrchat_launch_options_in_vdf
+
+    sample = (
+        '\t\t\t\t\t"438100"\n'
+        '\t\t\t\t\t{\n'
+        '\t\t\t\t\t\t"LastPlayed"\t\t"1797248760"\n'
+        '\t\t\t\t\t}\n'
+    )
+    updated, changed = set_vrchat_launch_options_in_vdf(sample)
+    assert changed is True
+    assert '"LaunchOptions"\t\t"PRESSURE_VESSEL_IMPORT_OPENXR_1_RUNTIMES=1 %command%"' in updated
+
+    # Idempotent on second run
+    updated2, changed2 = set_vrchat_launch_options_in_vdf(updated)
+    assert changed2 is False
+    assert updated2 == updated
+
+    # Preserves existing custom options
+    with_custom = (
+        '\t\t\t\t\t"438100"\n'
+        '\t\t\t\t\t{\n'
+        '\t\t\t\t\t\t"LaunchOptions"\t\t"%command% --no-vr"\n'
+        '\t\t\t\t\t}\n'
+    )
+    updated3, changed3 = set_vrchat_launch_options_in_vdf(with_custom)
+    assert changed3 is True
+    assert '"LaunchOptions"\t\t"PRESSURE_VESSEL_IMPORT_OPENXR_1_RUNTIMES=1 %command% --no-vr"' in updated3

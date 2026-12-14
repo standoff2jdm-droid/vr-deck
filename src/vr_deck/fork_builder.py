@@ -5,11 +5,13 @@ import importlib.resources
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import threading
 import urllib.request
-from pathlib import Path
+import zipfile
+from pathlib import Path, PurePosixPath
 from typing import Callable, Optional
 
 from .config import AppConfig
@@ -738,6 +740,181 @@ def install_slimevr(
         return False, f"SlimeVR download failed: {exc}"
 
 
+def _find_installed_xrizer() -> Optional[Path]:
+    for candidate in (
+        Path("/opt/xrizer"),
+        Path("/usr/lib/xrizer"),
+        Path.home() / ".local" / "share" / "xrizer",
+    ):
+        if (candidate / "bin" / "linux64" / "vrclient.so").is_file() or candidate.exists():
+            return candidate
+    return None
+
+
+def register_openvr_runtime(runtime_dir: Path, openvr_dir: Optional[Path] = None) -> Path:
+    """Register runtime_dir as the primary OpenVR runtime in openvrpaths.vrpath."""
+    cfg_dir = openvr_dir or (Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "openvr")
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    vrpath = cfg_dir / "openvrpaths.vrpath"
+
+    data: dict[str, object] = {}
+    if vrpath.is_file():
+        try:
+            loaded = json.loads(vrpath.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except Exception:
+            data = {}
+
+    steam_dir = Path.home() / ".local" / "share" / "Steam"
+    data.setdefault("config", [str(steam_dir / "config")])
+    data.setdefault("external_drivers", None)
+    data.setdefault("jsonid", "vrpathreg")
+    data.setdefault("log", [str(steam_dir / "logs")])
+    data["version"] = 1
+    data["runtime"] = [str(runtime_dir)]
+
+    vrpath.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return vrpath
+
+
+def install_xrizer(
+    log_cb: Callable[[str], None],
+    stop_ev: Optional[threading.Event] = None,
+) -> tuple[bool, str]:
+    """Install Supreeeme/xrizer into ~/.local/share/xrizer and register openvrpaths.vrpath."""
+    existing = _find_installed_xrizer()
+    if existing is not None:
+        vrpath = register_openvr_runtime(existing)
+        log_cb(f"[xrizer] already installed at {existing}; registered in {vrpath}")
+        return True, str(existing)
+
+    api_url = "https://api.github.com/repos/Supreeeme/xrizer/releases/latest"
+    log_cb("[xrizer] checking latest Supreeeme/xrizer release...")
+    try:
+        req = urllib.request.Request(api_url, headers={"User-Agent": "vr-deck"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            release = json.load(resp)
+        dl_url = next(
+            (
+                a["browser_download_url"]
+                for a in release.get("assets", [])
+                if a.get("name", "").startswith("xrizer-") and a.get("name", "").endswith(".zip")
+            ),
+            None,
+        )
+        if not dl_url:
+            return False, "No xrizer-*.zip asset found in latest Supreeeme/xrizer release"
+
+        dest = Path.home() / ".local" / "share" / "xrizer"
+        tmp_zip = dest.parent / "xrizer.zip.tmp"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        log_cb(f"[xrizer] downloading {dl_url}...")
+        dl_req = urllib.request.Request(dl_url, headers={"User-Agent": "vr-deck"})
+        with urllib.request.urlopen(dl_req, timeout=120) as src, tmp_zip.open("wb") as dst:
+            while True:
+                if stop_ev is not None and stop_ev.is_set():
+                    tmp_zip.unlink(missing_ok=True)
+                    return False, "Download cancelled"
+                chunk = src.read(262144)
+                if not chunk:
+                    break
+                dst.write(chunk)
+
+        if dest.exists():
+            shutil.rmtree(dest)
+        dest.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(tmp_zip) as zf:
+            for info in zf.infolist():
+                parts = PurePosixPath(info.filename).parts
+                if len(parts) <= 1:
+                    continue
+                rel = Path(*parts[1:])
+                target = dest / rel
+                if info.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(info) as src_f, target.open("wb") as dst_f:
+                        shutil.copyfileobj(src_f, dst_f)
+        tmp_zip.unlink(missing_ok=True)
+
+        vrpath = register_openvr_runtime(dest)
+        log_cb(f"[xrizer] installed -> {dest} (registered in {vrpath})")
+        return True, str(dest)
+    except Exception as exc:
+        return False, f"xrizer install failed: {exc}"
+
+
+def set_vrchat_launch_options_in_vdf(
+    text: str,
+    required_env: str = "PRESSURE_VESSEL_IMPORT_OPENXR_1_RUNTIMES=1",
+) -> tuple[str, bool]:
+    """Ensure VRChat (AppID 438100) has required_env + %command% in a Steam localconfig.vdf."""
+    app_match = re.search(r'^([ \t]*)"438100"\s*\n\1\{', text, flags=re.MULTILINE)
+    if not app_match:
+        return text, False
+
+    indent = app_match.group(1)
+    inner_indent = indent + "\t"
+    block_start = app_match.end()
+    close_match = re.search(rf"^{re.escape(indent)}\}}", text[block_start:], flags=re.MULTILINE)
+    if not close_match:
+        return text, False
+
+    block_end = block_start + close_match.start()
+    block = text[block_start:block_end]
+
+    launch_re = re.compile(r'^([ \t]*)"LaunchOptions"[ \t]+"([^"]*)"', flags=re.MULTILINE)
+    launch_match = launch_re.search(block)
+    if launch_match:
+        existing = launch_match.group(2).strip()
+        if required_env in existing:
+            return text, False
+        if "%command%" in existing:
+            updated_val = f"{required_env} {existing}"
+        elif existing:
+            updated_val = f"{required_env} %command% {existing}"
+        else:
+            updated_val = f"{required_env} %command%"
+        new_block = (
+            block[:launch_match.start(2)]
+            + updated_val
+            + block[launch_match.end(2):]
+        )
+    else:
+        insert_line = f'\n{inner_indent}"LaunchOptions"\t\t"{required_env} %command%"'
+        new_block = block.rstrip("\n") + insert_line + "\n"
+
+    return text[:block_start] + new_block + text[block_end:], True
+
+
+def configure_vrchat_steam_launch_options(log_cb: Callable[[str], None]) -> tuple[bool, str]:
+    """Set VRChat (438100) LaunchOptions in Steam localconfig.vdf for WiVRn/xrizer."""
+    steam_userdata = Path.home() / ".local" / "share" / "Steam" / "userdata"
+    vdf_files = sorted(steam_userdata.glob("*/config/localconfig.vdf"))
+    if not vdf_files:
+        log_cb("[vrchat] Steam localconfig.vdf not found; skipping LaunchOptions")
+        return True, "localconfig.vdf not found"
+
+    updated_any = False
+    for vdf in vdf_files:
+        try:
+            raw = vdf.read_text(encoding="utf-8", errors="replace")
+            new_text, changed = set_vrchat_launch_options_in_vdf(raw)
+            if changed:
+                vdf.write_text(new_text, encoding="utf-8")
+                updated_any = True
+                log_cb(f"[vrchat] updated LaunchOptions in {vdf}")
+        except Exception as exc:
+            log_cb(f"[vrchat] warning: could not update {vdf}: {exc}")
+
+    if updated_any:
+        return True, "VRChat LaunchOptions updated (restart Steam if running)"
+    log_cb("[vrchat] LaunchOptions already configured or AppID 438100 not present")
+    return True, "LaunchOptions unchanged"
+
+
 def run_auto_setup(
     cfg: AppConfig,
     *,
@@ -747,6 +924,8 @@ def run_auto_setup(
     do_slimevr: bool = False,
     do_rapl: bool,
     do_hook: bool,
+    do_xrizer: bool = True,
+    do_vrchat_launch: bool = True,
     log_cb: Callable[[str], None],
     stop_ev: Optional[threading.Event] = None,
     auto_install_deps: bool = False,
@@ -798,6 +977,16 @@ def run_auto_setup(
     if do_hook:
         ok, msg = write_compact_wivrn_session_sh(cfg)
         log_cb(f"[hook] {msg}")
+        if not ok:
+            return False, msg
+
+    if do_xrizer:
+        ok, msg = install_xrizer(log_cb, stop_ev)
+        if not ok:
+            return False, msg
+
+    if do_vrchat_launch:
+        ok, msg = configure_vrchat_steam_launch_options(log_cb)
         if not ok:
             return False, msg
 
