@@ -281,13 +281,12 @@ def test_gui_main_window_bilingual_smoke(monkeypatch, tmp_path):
     assert pill._cur_state == "ok"
 
     win = mw.MainWindow(start_osc=False)
-    assert win.tabs.count() == 4
-    assert win.tab_started.cmb_slimevr_mode.count() == 4
+    assert win.tabs.count() == 3
     for _ in range(4):
         win.cmb_lang.setCurrentIndex(0)  # RU
-        assert win.tabs.tabText(0) == "Быстрый старт"
+        assert win.tabs.tabText(0) == "Главная"
         win.cmb_lang.setCurrentIndex(1)  # EN
-        assert win.tabs.tabText(0) == "Getting Started"
+        assert win.tabs.tabText(0) == "Home"
     win.force_quit()
     win.deleteLater()
     app.processEvents()
@@ -350,8 +349,7 @@ def test_setup_wizard_smoke(monkeypatch, tmp_path):
     saved: list[AppConfig] = []
     wizard = SetupWizard(lambda: cfg, saved.append, lambda _m: None)
 
-    assert wizard.stack.count() == 4
-    assert wizard.cmb_wivrn.count() == 3
+    assert wizard.stack.count() == 3
     assert wizard.cmb_hr.count() == 4
 
     # The runner locale decides the initial language, so switch explicitly.
@@ -365,15 +363,10 @@ def test_setup_wizard_smoke(monkeypatch, tmp_path):
     wizard.retranslate("en")
     wizard._go_next()
     assert wizard.stack.currentIndex() == 1
-    wizard.cmb_wivrn.setCurrentIndex(2)  # skip
-    wizard.cmb_wayvr.setCurrentIndex(2)  # skip
-    wizard._go_next()
-    assert wizard.stack.currentIndex() == 2
     wizard.cmb_hr.setCurrentIndex(0)  # none
     wizard._go_next()
-    assert wizard.stack.currentIndex() == 3
-    assert "compil" in wizard.lbl_deps.text().lower()
-    assert wizard.btn_next.text() == tr("en", "wiz.install_btn")
+    assert wizard.stack.currentIndex() == 2
+    assert wizard.btn_next.text() == tr("en", "wiz2.setup_btn")
 
     wizard.retranslate("ru")
     assert wizard.lbl_title.text() == "Настройка VR Deck"

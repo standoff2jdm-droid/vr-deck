@@ -1,448 +1,509 @@
-"""OSC Telemetry dashboard, Chatbox composer, and BLE/Mi Band 7 / HR settings tab."""
+"""Clean, beginner-friendly Heart Rate & VRChat Chatbox tab."""
 from __future__ import annotations
 
-import asyncio
 from typing import Callable
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
-    QGroupBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QPlainTextEdit,
     QPushButton,
-    QSpinBox,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from ..config import AppConfig, normalize_hex_key
-from ..i18n import detect_language, tr
-from miband7_ble_hr import scan_ble_hr_devices
-from ..osc_service import BridgeSnapshot
-from ..preflight import detect_gpu_vendor
+from ..cli import parse_host_port
+from ..config import AppConfig, normalize_hex_key, normalize_mac
+from ..i18n import tr
+from ..osc_service import BridgeSnapshot, OscBridgeEngine
 from .rssi_window import RssiMonitorDialog
-from .theme import theme_tokens
-from .widgets import HeartRateChart, MetricCard
-
-
-class _BleScanThread(QThread):
-    finished_scan = Signal(list, str)
-
-    def run(self) -> None:
-        try:
-            self.finished_scan.emit(asyncio.run(scan_ble_hr_devices(timeout=6.0)), "")
-        except Exception as exc:
-            self.finished_scan.emit([], str(exc))
+from .widgets import CollapsibleSection, HeartRateChart, StatusPill
+from .workers import BleScanThread, HrTestThread
 
 
 class OscTelemetryTab(QWidget):
-    """Live telemetry cards, VRChat Chatbox preview/controls, and HR source settings."""
+    """Visual Heart Rate & VRChat Chatbox configuration without raw networking clutter."""
+
+    config_changed = Signal()
 
     def __init__(
         self,
-        get_config: Callable[[], AppConfig],
-        on_save_config: Callable[[AppConfig], None],
-        on_toggle_osc: Callable[[], None],
-        on_toggle_debug: Callable[[bool], None],
-        on_log: Callable[[str], None],
-        on_test_osc: Callable[[], tuple[bool, str]],
+        get_cfg: Callable[[], AppConfig],
+        save_cfg: Callable[[AppConfig], None],
+        get_engine: Callable[[], OscBridgeEngine | None],
+        append_log: Callable[[str], None],
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self._get_config = get_config
-        self._on_save_config = on_save_config
-        self._on_log = on_log
-        self._on_test_osc = on_test_osc
-        self._scan_thread: _BleScanThread | None = None
-        self._gpu_vendor = detect_gpu_vendor().upper()
-        self._last_snap = BridgeSnapshot()
-        self._last_toggle_state: tuple[bool, str] | None = None
-        self._last_preview: str | None = None
-        self._last_len_text: str | None = None
-        self._last_gpu_title: str | None = None
-        self._last_test_result: tuple[bool, str] | None = None
-        self._save_timer = QTimer(self)
-        self._save_timer.setSingleShot(True)
-        self._save_timer.setInterval(250)
-        self._save_timer.timeout.connect(self._flush_live_settings)
+        self._get_cfg = get_cfg
+        self._save_cfg = save_cfg
+        self._get_engine = get_engine
+        self._append_log = append_log
+        self._lang = "ru"
+        self._syncing = False
+        self._scan_thread: BleScanThread | None = None
+        self._test_thread: HrTestThread | None = None
+        self._rssi_dlg: RssiMonitorDialog | None = None
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(14, 14, 14, 14)
-        root.setSpacing(10)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
 
-        cards_row = QHBoxLayout()
-        cards_row.setSpacing(10)
-        self.card_hr = MetricCard("HEART RATE", "#fb7185")
-        self.card_hmd = MetricCard("HEADSET", "#38bdf8")
-        self.card_cpu = MetricCard("CPU", "#34d399")
-        self.card_gpu = MetricCard(f"GPU ({self._gpu_vendor})", "#a78bfa")
-        for c in (self.card_hr, self.card_hmd, self.card_cpu, self.card_gpu):
-            cards_row.addWidget(c, 1)
-        root.addLayout(cards_row)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        body.setObjectName("ScrollBody")
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(20, 16, 20, 20)
+        layout.setSpacing(16)
+        scroll.setWidget(body)
+        outer.addWidget(scroll)
 
-        self.chart = HeartRateChart()
-        root.addWidget(self.chart)
+        # --- Top Live Preview Card ---
+        live_card = QFrame()
+        live_card.setObjectName("Card")
+        live_lay = QVBoxLayout(live_card)
+        live_lay.setContentsMargins(16, 14, 16, 14)
+        live_lay.setSpacing(12)
 
-        ctrl_row = QHBoxLayout()
-        ctrl_row.setSpacing(10)
-        self.btn_osc_toggle = QPushButton()
-        self.btn_osc_toggle.setObjectName("Success")
-        self.btn_osc_toggle.clicked.connect(on_toggle_osc)
+        self.lbl_live_title = QLabel()
+        self.lbl_live_title.setObjectName("SectionTitle")
+        live_lay.addWidget(self.lbl_live_title)
 
-        cfg = self._get_config()
-        self.chk_chatbox = QCheckBox()
-        self.chk_chatbox.setChecked(cfg.enable_chatbox)
-        self.chk_params = QCheckBox()
-        self.chk_params.setChecked(cfg.enable_params)
-        self.chk_stats = QCheckBox()
-        self.chk_stats.setChecked(cfg.enable_stats)
-        self.chk_compact = QCheckBox()
-        self.chk_compact.setChecked(cfg.chatbox_compact)
-        self.chk_ble_debug = QCheckBox()
-        self.chk_ble_debug.toggled.connect(on_toggle_debug)
+        split = QHBoxLayout()
+        split.setSpacing(16)
 
-        for w in (self.chk_chatbox, self.chk_params, self.chk_stats, self.chk_compact):
-            w.toggled.connect(self._apply_live_settings)
+        # Left: BPM + Chart + mini telemetry pills
+        left = QVBoxLayout()
+        left.setSpacing(8)
+        bpm_row = QHBoxLayout()
+        self.lbl_bpm_big = QLabel("♥ -- BPM")
+        self.lbl_bpm_big.setObjectName("CardValue")
+        self.pill_hr_state = StatusPill("--", "muted")
+        bpm_row.addWidget(self.lbl_bpm_big)
+        bpm_row.addStretch(1)
+        bpm_row.addWidget(self.pill_hr_state)
+        left.addLayout(bpm_row)
 
-        ctrl_row.addWidget(self.btn_osc_toggle)
-        ctrl_row.addWidget(self.chk_chatbox)
-        ctrl_row.addWidget(self.chk_params)
-        ctrl_row.addWidget(self.chk_stats)
-        ctrl_row.addWidget(self.chk_compact)
-        ctrl_row.addWidget(self.chk_ble_debug)
-        ctrl_row.addStretch(1)
-        root.addLayout(ctrl_row)
+        self.hr_chart = HeartRateChart()
+        self.hr_chart.setMinimumHeight(90)
+        left.addWidget(self.hr_chart)
 
-        mid_row = QHBoxLayout()
-        mid_row.setSpacing(12)
+        mini_row = QHBoxLayout()
+        mini_row.setSpacing(6)
+        self.pill_hmd = StatusPill("HMD: --", "muted")
+        self.pill_cpu = StatusPill("CPU: --", "muted")
+        self.pill_gpu = StatusPill("GPU: --", "muted")
+        mini_row.addWidget(self.pill_hmd)
+        mini_row.addWidget(self.pill_cpu)
+        mini_row.addWidget(self.pill_gpu)
+        mini_row.addStretch(1)
+        left.addLayout(mini_row)
+        split.addLayout(left, 3)
 
-        self.chat_box = QGroupBox()
-        chat_v = QVBoxLayout(self.chat_box)
-        chat_v.setSpacing(8)
+        # Right: VRChat Chatbox Live Preview
+        right = QVBoxLayout()
+        right.setSpacing(8)
+        self.lbl_preview_title = QLabel()
+        self.lbl_preview_title.setObjectName("CardTitle")
+        right.addWidget(self.lbl_preview_title)
 
-        toggles = QHBoxLayout()
-        self.chk_show_hr = QCheckBox("HR")
-        self.chk_show_hr.setChecked(cfg.chatbox_show_hr)
-        self.chk_show_hmd = QCheckBox("HMD %")
-        self.chk_show_hmd.setChecked(cfg.chatbox_show_hmd)
-        self.chk_show_cpu = QCheckBox("CPU")
-        self.chk_show_cpu.setChecked(cfg.chatbox_show_cpu)
-        self.chk_show_gpu = QCheckBox("GPU")
-        self.chk_show_gpu.setChecked(cfg.chatbox_show_gpu)
-        for chk in (self.chk_show_hr, self.chk_show_hmd, self.chk_show_cpu, self.chk_show_gpu):
-            chk.toggled.connect(self._apply_live_settings)
-            toggles.addWidget(chk)
-        toggles.addStretch(1)
-        chat_v.addLayout(toggles)
+        bubble = QFrame()
+        bubble.setObjectName("ChatPreview")
+        b_lay = QVBoxLayout(bubble)
+        b_lay.setContentsMargins(14, 12, 14, 12)
+        self.lbl_chat_bubble = QLabel("♥ 74 BPM | 🥽 85% | 💻 24% | 🎮 41%")
+        self.lbl_chat_bubble.setWordWrap(True)
+        self.lbl_chat_bubble.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_chat_bubble.setStyleSheet("font-size: 13px; font-weight: 600;")
+        b_lay.addWidget(self.lbl_chat_bubble)
+        right.addWidget(bubble, 1)
 
-        self.ed_note = QLineEdit(cfg.chatbox_custom_note)
-        self.ed_note.textChanged.connect(self._apply_live_settings)
-        chat_v.addWidget(self.ed_note)
+        self.btn_send_test = QPushButton()
+        self.btn_send_test.clicked.connect(self._on_send_test)
+        right.addWidget(self.btn_send_test)
+        split.addLayout(right, 2)
 
-        self.preview_box = QPlainTextEdit()
-        self.preview_box.setObjectName("PreviewBox")
-        self.preview_box.setReadOnly(True)
-        self.preview_box.setMinimumHeight(96)
-        self.preview_len_lbl = QLabel()
-        self.preview_len_lbl.setObjectName("Muted")
-        chat_v.addWidget(self.preview_box, 1)
-        chat_v.addWidget(self.preview_len_lbl)
-        mid_row.addWidget(self.chat_box, 1)
+        live_lay.addLayout(split)
+        layout.addWidget(live_card)
 
-        self.src_box = QGroupBox()
-        s_form = QFormLayout(self.src_box)
-        s_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-        s_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        s_form.setSpacing(8)
+        # --- 1. Heart Rate Sensor Card ---
+        src_card = QFrame()
+        src_card.setObjectName("Card")
+        src_lay = QVBoxLayout(src_card)
+        src_lay.setContentsMargins(16, 14, 16, 14)
+        src_lay.setSpacing(10)
 
+        self.lbl_src_title = QLabel()
+        self.lbl_src_title.setObjectName("SectionTitle")
+        src_lay.addWidget(self.lbl_src_title)
+
+        src_row = QHBoxLayout()
+        self.lbl_src_kind = QLabel()
         self.cmb_source = QComboBox()
-        self.cmb_source.addItem("Mi Band 7 (Direct BLE)", "miband7")
-        self.cmb_source.addItem("Standard BLE HR (0x180D)", "ble_hr")
-        self.cmb_source.addItem("Pulsoid API", "pulsoid")
-        self.cmb_source.addItem("HTTP (/hr?bpm=72)", "http")
-        self.cmb_source.addItem("Simulated (Test)", "fake")
-        self.cmb_source.addItem("Disabled (Hardware Only)", "none")
+        self.cmb_source.addItem("Xiaomi Mi Band 7", "miband7")
+        self.cmb_source.addItem("Bluetooth HR Strap", "ble_hr")
+        self.cmb_source.addItem("Pulsoid / HTTP", "pulsoid")
+        self.cmb_source.addItem("None", "none")
+        self.cmb_source.currentIndexChanged.connect(self._on_source_changed)
+        src_row.addWidget(self.lbl_src_kind)
+        src_row.addWidget(self.cmb_source, 1)
+        src_lay.addLayout(src_row)
 
-        osc_row = QHBoxLayout()
-        self.ed_host = QLineEdit(cfg.vrchat_host)
-        self.sp_port = QSpinBox()
-        self.sp_port.setRange(1, 65535)
-        self.sp_port.setValue(cfg.vrchat_port)
-        self.sp_interval = QDoubleSpinBox()
-        self.sp_interval.setRange(1.5, 30.0)
-        self.sp_interval.setSingleStep(0.5)
-        self.sp_interval.setSuffix("s")
-        self.sp_interval.setValue(cfg.osc_interval_sec)
-        osc_row.addWidget(self.ed_host, 2)
-        osc_row.addWidget(self.sp_port, 1)
-        osc_row.addWidget(self.sp_interval, 1)
+        self.lbl_src_hint = QLabel()
+        self.lbl_src_hint.setObjectName("Muted")
+        self.lbl_src_hint.setWordWrap(True)
+        src_lay.addWidget(self.lbl_src_hint)
 
-        scan_row = QHBoxLayout()
-        self.cmb_scan = QComboBox()
-        self.cmb_scan.currentIndexChanged.connect(self._on_scan_selected)
+        # BLE / Mi Band 7 panel
+        self.ble_panel = QWidget()
+        ble_lay = QVBoxLayout(self.ble_panel)
+        ble_lay.setContentsMargins(0, 4, 0, 0)
+        ble_lay.setSpacing(8)
+
+        creds_row = QHBoxLayout()
+        creds_row.setSpacing(8)
+        self.ed_mac = QLineEdit()
+        self.ed_mac.editingFinished.connect(self._save_fields)
+        self.ed_auth = QLineEdit()
+        self.ed_auth.setEchoMode(QLineEdit.EchoMode.PasswordEchoOnEdit)
+        self.ed_auth.editingFinished.connect(self._save_fields)
+        creds_row.addWidget(self.ed_mac, 1)
+        creds_row.addWidget(self.ed_auth, 2)
+        ble_lay.addLayout(creds_row)
+
+        self.cmb_found_ble = QComboBox()
+        self.cmb_found_ble.hide()
+        self.cmb_found_ble.currentIndexChanged.connect(self._on_ble_picked)
+        ble_lay.addWidget(self.cmb_found_ble)
+
+        ble_btns = QHBoxLayout()
+        ble_btns.setSpacing(8)
         self.btn_scan = QPushButton()
-        self.btn_scan.clicked.connect(self._start_ble_scan)
+        self.btn_scan.setObjectName("Primary")
+        self.btn_scan.clicked.connect(self._on_scan)
+        self.btn_test_hr = QPushButton()
+        self.btn_test_hr.clicked.connect(self._on_test_hr)
         self.btn_rssi = QPushButton()
-        self.btn_rssi.clicked.connect(self._open_rssi_dialog)
-        scan_row.addWidget(self.cmb_scan, 1)
-        scan_row.addWidget(self.btn_scan)
-        scan_row.addWidget(self.btn_rssi)
+        self.btn_rssi.clicked.connect(self._on_open_rssi)
+        ble_btns.addWidget(self.btn_scan)
+        ble_btns.addWidget(self.btn_test_hr)
+        ble_btns.addWidget(self.btn_rssi)
+        ble_btns.addStretch(1)
+        ble_lay.addLayout(ble_btns)
 
-        self.ed_mac = QLineEdit(cfg.miband7_mac or cfg.ble_hr_mac)
-        self.ed_mac.setPlaceholderText("AA:BB:CC:DD:EE:FF")
+        self.lbl_hr_feedback = QLabel("")
+        self.lbl_hr_feedback.setObjectName("HintText")
+        self.lbl_hr_feedback.setWordWrap(True)
+        self.lbl_hr_feedback.hide()
+        ble_lay.addWidget(self.lbl_hr_feedback)
+        src_lay.addWidget(self.ble_panel)
 
-        auth_row = QHBoxLayout()
-        self.ed_auth = QLineEdit(cfg.miband7_auth_key)
-        self.ed_auth.setEchoMode(QLineEdit.EchoMode.Password)
-        self.btn_eye = QPushButton()
-        self.btn_eye.setCheckable(True)
-        self.btn_eye.toggled.connect(
-            lambda vis: self.ed_auth.setEchoMode(
-                QLineEdit.EchoMode.Normal if vis else QLineEdit.EchoMode.Password
-            )
-        )
-        auth_row.addWidget(self.ed_auth, 1)
-        auth_row.addWidget(self.btn_eye)
+        # Pulsoid panel
+        self.pulsoid_panel = QWidget()
+        pul_lay = QHBoxLayout(self.pulsoid_panel)
+        pul_lay.setContentsMargins(0, 4, 0, 0)
+        self.ed_pulsoid = QLineEdit()
+        self.ed_pulsoid.setEchoMode(QLineEdit.EchoMode.PasswordEchoOnEdit)
+        self.ed_pulsoid.editingFinished.connect(self._save_fields)
+        pul_lay.addWidget(self.ed_pulsoid)
+        src_lay.addWidget(self.pulsoid_panel)
 
-        tok_row = QHBoxLayout()
-        self.ed_pulsoid = QLineEdit(cfg.pulsoid_token)
-        self.ed_pulsoid.setEchoMode(QLineEdit.EchoMode.Password)
-        self.sp_http_port = QSpinBox()
-        self.sp_http_port.setRange(1024, 65535)
-        self.sp_http_port.setValue(cfg.http_port)
-        tok_row.addWidget(self.ed_pulsoid, 2)
-        tok_row.addWidget(self.sp_http_port, 1)
+        layout.addWidget(src_card)
 
-        self.btn_save = QPushButton()
-        self.btn_save.setObjectName("Primary")
-        self.btn_save.clicked.connect(self._save_all)
+        # --- 2. Chatbox Content Card ---
+        cb_card = QFrame()
+        cb_card.setObjectName("Card")
+        cb_lay = QVBoxLayout(cb_card)
+        cb_lay.setContentsMargins(16, 14, 16, 14)
+        cb_lay.setSpacing(8)
 
-        self.btn_test_osc = QPushButton()
-        self.btn_test_osc.clicked.connect(self._test_osc)
-        self.lbl_test_osc = QLabel()
-        self.lbl_test_osc.setObjectName("Muted")
-        self.lbl_test_osc.setWordWrap(True)
-        test_row = QHBoxLayout()
-        test_row.addWidget(self.btn_test_osc)
-        test_row.addWidget(self.lbl_test_osc, 1)
+        self.lbl_cb_title = QLabel()
+        self.lbl_cb_title.setObjectName("SectionTitle")
+        cb_lay.addWidget(self.lbl_cb_title)
 
-        self.lbl_src = QLabel()
-        self.lbl_target = QLabel()
-        self.lbl_ble = QLabel("BLE:")
-        self.lbl_mac = QLabel()
-        self.lbl_auth = QLabel()
-        self.lbl_tok = QLabel()
+        checks_row = QHBoxLayout()
+        checks_row.setSpacing(14)
+        self.chk_hr = QCheckBox()
+        self.chk_hmd = QCheckBox()
+        self.chk_cpu = QCheckBox()
+        self.chk_gpu = QCheckBox()
+        for w in (self.chk_hr, self.chk_hmd, self.chk_cpu, self.chk_gpu):
+            w.stateChanged.connect(self._save_fields)
+            checks_row.addWidget(w)
+        checks_row.addStretch(1)
+        cb_lay.addLayout(checks_row)
 
-        s_form.addRow(self.lbl_src, self.cmb_source)
-        s_form.addRow(self.lbl_target, osc_row)
-        s_form.addRow(self.lbl_ble, scan_row)
-        s_form.addRow(self.lbl_mac, self.ed_mac)
-        s_form.addRow(self.lbl_auth, auth_row)
-        s_form.addRow(self.lbl_tok, tok_row)
-        s_form.addRow("", self.btn_save)
-        s_form.addRow("", test_row)
-        mid_row.addWidget(self.src_box, 1)
+        self.chk_compact = QCheckBox()
+        self.chk_compact.stateChanged.connect(self._save_fields)
+        cb_lay.addWidget(self.chk_compact)
 
-        root.addLayout(mid_row, 1)
-        self.sync_from_config()
-        self.retranslate(detect_language(cfg.language))
+        self.ed_note = QLineEdit()
+        self.ed_note.setMaxLength(64)
+        self.ed_note.editingFinished.connect(self._save_fields)
+        cb_lay.addWidget(self.ed_note)
+        layout.addWidget(cb_card)
 
-    def sync_from_config(self) -> None:
-        cfg = self._get_config()
-        self.blockSignals(True)
-        idx = self.cmb_source.findData(cfg.hr_source)
-        if idx >= 0:
-            self.cmb_source.setCurrentIndex(idx)
-        self.ed_mac.setText(cfg.miband7_mac if cfg.hr_source != "ble_hr" else (cfg.ble_hr_mac or cfg.miband7_mac))
-        self.ed_auth.setText(cfg.miband7_auth_key)
-        self.ed_pulsoid.setText(cfg.pulsoid_token)
-        self.sp_http_port.setValue(cfg.http_port)
-        self.blockSignals(False)
+        # --- Collapsed Advanced Section ---
+        self.adv_section = CollapsibleSection("", expanded=False)
+        adv_card = QFrame()
+        adv_card.setObjectName("Card")
+        adv_form = QFormLayout(adv_card)
+        adv_form.setContentsMargins(16, 12, 16, 12)
+        adv_form.setSpacing(8)
+
+        self.lbl_adv_host = QLabel()
+        self.ed_vrc_addr = QLineEdit()
+        self.ed_vrc_addr.editingFinished.connect(self._save_fields)
+        adv_form.addRow(self.lbl_adv_host, self.ed_vrc_addr)
+
+        self.lbl_adv_interval = QLabel()
+        self.spn_interval = QDoubleSpinBox()
+        self.spn_interval.setRange(1.5, 30.0)
+        self.spn_interval.setSingleStep(0.5)
+        self.spn_interval.valueChanged.connect(self._save_fields)
+        adv_form.addRow(self.lbl_adv_interval, self.spn_interval)
+
+        self.chk_params = QCheckBox()
+        self.chk_params.stateChanged.connect(self._save_fields)
+        adv_form.addRow("", self.chk_params)
+
+        self.adv_section.body_layout.addWidget(adv_card)
+        layout.addWidget(self.adv_section)
+        layout.addStretch(1)
+
+        self.load_from_config()
+
+    def load_from_config(self) -> None:
+        self._syncing = True
+        try:
+            cfg = self._get_cfg()
+            idx = self.cmb_source.findData(cfg.hr_source)
+            self.cmb_source.setCurrentIndex(idx if idx >= 0 else 0)
+            mac = cfg.miband7_mac if cfg.hr_source == "miband7" else (cfg.ble_hr_mac or cfg.miband7_mac)
+            self.ed_mac.setText(mac)
+            self.ed_auth.setText(cfg.miband7_auth_key)
+            self.ed_pulsoid.setText(cfg.pulsoid_token)
+            self.chk_hr.setChecked(cfg.chatbox_show_hr)
+            self.chk_hmd.setChecked(cfg.chatbox_show_hmd)
+            self.chk_cpu.setChecked(cfg.chatbox_show_cpu)
+            self.chk_gpu.setChecked(cfg.chatbox_show_gpu)
+            self.chk_compact.setChecked(cfg.chatbox_compact)
+            self.ed_note.setText(cfg.chatbox_custom_note)
+            self.ed_vrc_addr.setText(f"{cfg.vrchat_host}:{cfg.vrchat_port}")
+            self.spn_interval.setValue(float(cfg.osc_interval_sec))
+            self.chk_params.setChecked(cfg.enable_params)
+            self._update_source_visibility()
+        finally:
+            self._syncing = False
 
     def retranslate(self, lang: str) -> None:
-        self.card_hr.title_lbl.setText(tr(lang, "osc.card_hr"))
-        self.card_hmd.title_lbl.setText(tr(lang, "osc.card_hmd"))
-        self.card_cpu.title_lbl.setText(tr(lang, "osc.card_cpu"))
-        self.card_gpu.title_lbl.setText(tr(lang, "osc.card_gpu", vendor=self._gpu_vendor))
+        self._lang = lang
+        self.lbl_live_title.setText(tr(lang, "hr.live_title"))
+        self.lbl_preview_title.setText(tr(lang, "hr.chatbox_preview"))
+        self.btn_send_test.setText(tr(lang, "hr.send_test"))
+        self.lbl_src_title.setText(tr(lang, "hr.source_title"))
+        self.lbl_src_kind.setText(tr(lang, "hr.source_lbl"))
 
-        self.chk_chatbox.setText(tr(lang, "osc.send_chat"))
-        self.chk_params.setText(tr(lang, "osc.send_params"))
-        self.chk_stats.setText(tr(lang, "osc.stats"))
-        self.chk_compact.setText(tr(lang, "osc.compact"))
-        self.chk_ble_debug.setText(tr(lang, "osc.debug_ble"))
+        self._syncing = True
+        try:
+            cur = self.cmb_source.currentData()
+            self.cmb_source.clear()
+            self.cmb_source.addItem(tr(lang, "hr.src_miband7"), "miband7")
+            self.cmb_source.addItem(tr(lang, "hr.src_ble"), "ble_hr")
+            self.cmb_source.addItem(tr(lang, "hr.src_pulsoid"), "pulsoid")
+            self.cmb_source.addItem(tr(lang, "hr.src_none"), "none")
+            idx = self.cmb_source.findData(cur)
+            if idx >= 0:
+                self.cmb_source.setCurrentIndex(idx)
+        finally:
+            self._syncing = False
 
-        self.chat_box.setTitle(tr(lang, "osc.composer"))
-        self.ed_note.setPlaceholderText(tr(lang, "osc.note_ph"))
-        self.src_box.setTitle(tr(lang, "osc.source_grp"))
-        self.lbl_src.setText(tr(lang, "osc.src_lbl"))
-        self.lbl_target.setText(tr(lang, "osc.target_lbl"))
-        self.lbl_mac.setText(tr(lang, "osc.mac_lbl"))
-        self.lbl_auth.setText(tr(lang, "osc.auth_lbl"))
-        self.lbl_tok.setText(tr(lang, "osc.tok_lbl"))
-        self.btn_scan.setText(tr(lang, "gs.scan_btn"))
-        self.btn_rssi.setText(tr(lang, "osc.rssi_btn"))
-        self.btn_eye.setText(tr(lang, "osc.show"))
-        self.btn_save.setText(tr(lang, "osc.save_osc"))
-        self.btn_test_osc.setText(tr(lang, "osc.test_btn"))
-        self.chart.set_waiting_text(tr(lang, "osc.waiting_hr"))
-        if self._last_test_result is not None:
-            self._render_test_result(*self._last_test_result)
-        self.update_snapshot(self._last_snap)
+        self.ed_mac.setPlaceholderText(tr(lang, "gs.mac_ph"))
+        self.ed_auth.setPlaceholderText(tr(lang, "gs.auth_ph"))
+        self.ed_pulsoid.setPlaceholderText(tr(lang, "gs.pulsoid_ph"))
+        self.btn_scan.setText(tr(lang, "hr.find_btn"))
+        self.btn_test_hr.setText(tr(lang, "hr.test_btn"))
+        self.btn_rssi.setText(tr(lang, "hr.rssi_btn"))
 
-    def _collect_config(self) -> AppConfig:
-        cfg = self._get_config()
-        cfg.hr_source = str(self.cmb_source.currentData())
-        cfg.vrchat_host = self.ed_host.text().strip() or "127.0.0.1"
-        cfg.vrchat_port = self.sp_port.value()
-        cfg.http_port = self.sp_http_port.value()
-        cfg.osc_interval_sec = float(self.sp_interval.value())
-        cfg.enable_chatbox = self.chk_chatbox.isChecked()
-        cfg.enable_params = self.chk_params.isChecked()
-        cfg.enable_stats = self.chk_stats.isChecked()
-        cfg.chatbox_compact = self.chk_compact.isChecked()
-        cfg.chatbox_show_hr = self.chk_show_hr.isChecked()
-        cfg.chatbox_show_hmd = self.chk_show_hmd.isChecked()
-        cfg.chatbox_show_cpu = self.chk_show_cpu.isChecked()
-        cfg.chatbox_show_gpu = self.chk_show_gpu.isChecked()
-        cfg.chatbox_custom_note = self.ed_note.text()
-        mac = self.ed_mac.text().strip().upper()
-        if cfg.hr_source == "ble_hr":
-            cfg.ble_hr_mac = mac
-        else:
+        self.lbl_cb_title.setText(tr(lang, "hr.chatbox_title"))
+        self.chk_hr.setText(tr(lang, "hr.show_hr"))
+        self.chk_hmd.setText(tr(lang, "hr.show_hmd"))
+        self.chk_cpu.setText(tr(lang, "hr.show_cpu"))
+        self.chk_gpu.setText(tr(lang, "hr.show_gpu"))
+        self.chk_compact.setText(tr(lang, "hr.compact"))
+        self.ed_note.setPlaceholderText(tr(lang, "hr.note_ph"))
+
+        self.adv_section.set_title(tr(lang, "hr.adv_toggle"))
+        self.lbl_adv_host.setText(tr(lang, "hr.adv_host"))
+        self.lbl_adv_interval.setText(tr(lang, "hr.adv_interval"))
+        self.chk_params.setText(tr(lang, "hr.adv_params"))
+        self.hr_chart.set_waiting_text(tr(lang, "osc.waiting_hr"))
+        self._update_source_visibility()
+
+    def _update_source_visibility(self) -> None:
+        src = str(self.cmb_source.currentData() or "none")
+        self.ble_panel.setVisible(src in ("miband7", "ble_hr"))
+        self.ed_auth.setVisible(src == "miband7")
+        self.pulsoid_panel.setVisible(src == "pulsoid")
+        hints = {
+            "miband7": tr(self._lang, "hr.miband_hint"),
+            "ble_hr": tr(self._lang, "hr.ble_hint"),
+            "pulsoid": tr(self._lang, "hr.pulsoid_hint"),
+            "none": "",
+        }
+        hint = hints.get(src, "")
+        self.lbl_src_hint.setText(hint)
+        self.lbl_src_hint.setVisible(bool(hint))
+
+    def _on_source_changed(self) -> None:
+        self._update_source_visibility()
+        self._save_fields()
+
+    def _save_fields(self) -> None:
+        if self._syncing:
+            return
+        cfg = self._get_cfg()
+        src = str(self.cmb_source.currentData() or "none")
+        cfg.hr_source = src
+        mac = normalize_mac(self.ed_mac.text())
+        if src == "miband7":
             cfg.miband7_mac = mac
-        cfg.miband7_auth_key = normalize_hex_key(self.ed_auth.text()) if self.ed_auth.text().strip() else ""
+        elif src == "ble_hr":
+            cfg.ble_hr_mac = mac
+        cfg.miband7_auth_key = normalize_hex_key(self.ed_auth.text())
         cfg.pulsoid_token = self.ed_pulsoid.text().strip()
-        return cfg
 
-    def _apply_live_settings(self) -> None:
-        self._save_timer.start()
+        cfg.chatbox_show_hr = self.chk_hr.isChecked()
+        cfg.chatbox_show_hmd = self.chk_hmd.isChecked()
+        cfg.chatbox_show_cpu = self.chk_cpu.isChecked()
+        cfg.chatbox_show_gpu = self.chk_gpu.isChecked()
+        cfg.chatbox_compact = self.chk_compact.isChecked()
+        cfg.chatbox_custom_note = self.ed_note.text().strip()
 
-    def _flush_live_settings(self) -> None:
-        self._on_save_config(self._collect_config())
+        host, port = parse_host_port(self.ed_vrc_addr.text())
+        cfg.vrchat_host = host
+        cfg.vrchat_port = port
+        cfg.osc_interval_sec = float(self.spn_interval.value())
+        cfg.enable_params = self.chk_params.isChecked()
 
-    def _save_all(self) -> None:
-        self._on_save_config(self._collect_config())
-        self._on_log("[osc] saved HR & OSC configuration")
+        self._save_cfg(cfg)
+        self.config_changed.emit()
 
-    def _test_osc(self) -> None:
-        ok, msg = self._on_test_osc()
-        self._last_test_result = (ok, msg)
-        self._render_test_result(ok, msg)
-        self._on_log(f"[osc] {msg}")
+    def update_snapshot(self, snap: BridgeSnapshot) -> None:
+        if snap.bpm > 0:
+            self.lbl_bpm_big.setText(f"♥ {snap.bpm} BPM")
+            self.pill_hr_state.set_state("ok", "LIVE")
+            self.hr_chart.push(snap.bpm)
+        else:
+            self.lbl_bpm_big.setText("♥ -- BPM")
+            self.pill_hr_state.set_state("muted" if not snap.running else "warn", snap.hr_status or "--")
 
-    def _render_test_result(self, ok: bool, msg: str) -> None:
-        lang = detect_language(self._get_config().language)
-        prefix = tr(lang, "osc.test_ok" if ok else "osc.test_fail")
-        t = theme_tokens()
-        self.lbl_test_osc.setText(f"{prefix} — {msg}")
-        self.lbl_test_osc.setStyleSheet(f"color: {t['ok_fg'] if ok else t['err_fg']};")
+        tel = snap.telemetry
+        hmd = tel.hmd_battery_pct if tel and tel.hmd_battery_pct is not None else -1
+        cpu = tel.cpu_pct if tel and tel.cpu_pct is not None else 0
+        gpu = tel.gpu_pct if tel and tel.gpu_pct is not None else 0
 
-    def _open_rssi_dialog(self) -> None:
-        lang = detect_language(self._get_config().language)
-        mac = self.ed_mac.text().strip().upper()
-        dlg = RssiMonitorDialog(initial_mac=mac, lang=lang, parent=self, auto_start=True)
-        dlg.exec()
-        dlg.shutdown()
+        if hmd >= 0:
+            self.pill_hmd.set_state("ok" if hmd > 20 else "warn", f"HMD {hmd}%")
+        else:
+            self.pill_hmd.set_state("muted", "HMD --")
+        self.pill_cpu.set_state("info" if snap.running else "muted", f"CPU {cpu}%")
+        self.pill_gpu.set_state("info" if snap.running else "muted", f"GPU {gpu}%")
 
-    def _start_ble_scan(self) -> None:
+        if snap.chatbox_preview:
+            self.lbl_chat_bubble.setText(snap.chatbox_preview)
+
+    def _on_send_test(self) -> None:
+        self._save_fields()
+        eng = self._get_engine()
+        if eng is not None:
+            ok, msg = eng.send_test_message()
+            self._append_log(f"OSC test: {msg}")
+            if ok:
+                self.lbl_chat_bubble.setText(msg)
+
+    def _on_scan(self) -> None:
         if self._scan_thread is not None and self._scan_thread.isRunning():
             return
-        lang = detect_language(self._get_config().language)
         self.btn_scan.setEnabled(False)
-        self.btn_scan.setText(tr(lang, "gs.scanning"))
-        self._scan_thread = _BleScanThread(self)
-        self._scan_thread.finished_scan.connect(self._on_scan_finished)
+        self.btn_scan.setText(tr(self._lang, "gs.scanning"))
+        self.lbl_hr_feedback.hide()
+        self._scan_thread = BleScanThread(self)
+        self._scan_thread.finished_scan.connect(self._on_scan_done)
         self._scan_thread.start()
 
-    def _on_scan_finished(self, devices: list, err: str) -> None:
-        lang = detect_language(self._get_config().language)
+    def _on_scan_done(self, devices: list, err: str) -> None:
         self.btn_scan.setEnabled(True)
-        self.btn_scan.setText(tr(lang, "gs.scan_btn"))
+        self.btn_scan.setText(tr(self._lang, "hr.find_btn"))
         if err:
-            self._on_log(f"[ble] scan error: {err}")
+            self.lbl_hr_feedback.setText(err)
+            self.lbl_hr_feedback.show()
             return
-        self.cmb_scan.blockSignals(True)
-        self.cmb_scan.clear()
-        for kind, rssi, addr, name, _uuids in devices:
-            tag = "[Mi Band]" if kind == "miband7" else ("[HR 0x180D]" if kind == "ble_hr" else "[BLE]")
-            self.cmb_scan.addItem(f"{tag} {name} ({addr}) {rssi}dBm", addr)
-        self.cmb_scan.blockSignals(False)
+        self.cmb_found_ble.clear()
+        for dev in devices:
+            self.cmb_found_ble.addItem(f"{dev.name} ({dev.address}, {dev.rssi} dBm)", dev.address)
         if devices:
-            self.ed_mac.setText(devices[0][2])
+            self.cmb_found_ble.show()
+            self.ed_mac.setText(devices[0].address)
+            self._save_fields()
+        else:
+            self.lbl_hr_feedback.setText("No Bluetooth devices found nearby.")
+            self.lbl_hr_feedback.show()
 
-    def _on_scan_selected(self, idx: int) -> None:
-        addr = self.cmb_scan.itemData(idx)
+    def _on_ble_picked(self) -> None:
+        addr = self.cmb_found_ble.currentData()
         if addr:
             self.ed_mac.setText(str(addr))
+            self._save_fields()
+
+    def _on_test_hr(self) -> None:
+        if self._test_thread is not None and self._test_thread.isRunning():
+            return
+        self._save_fields()
+        src = str(self.cmb_source.currentData() or "none")
+        if src == "miband7" and len(normalize_hex_key(self.ed_auth.text())) != 32:
+            self.lbl_hr_feedback.setText(tr(self._lang, "gs.hr_test_need_key"))
+            self.lbl_hr_feedback.show()
+            return
+        self.btn_test_hr.setEnabled(False)
+        self.btn_test_hr.setText(tr(self._lang, "gs.testing"))
+        self.lbl_hr_feedback.setText(tr(self._lang, "gs.hr_test_wait"))
+        self.lbl_hr_feedback.show()
+        self._test_thread = HrTestThread(src, self.ed_mac.text().strip(), self.ed_auth.text().strip(), self)
+        self._test_thread.progress.connect(self.lbl_hr_feedback.setText)
+        self._test_thread.finished_test.connect(self._on_test_done)
+        self._test_thread.start()
+
+    def _on_test_done(self, ok: bool, msg: str) -> None:
+        self.btn_test_hr.setEnabled(True)
+        self.btn_test_hr.setText(tr(self._lang, "hr.test_btn"))
+        self.lbl_hr_feedback.setText(msg)
+        self.lbl_hr_feedback.show()
+        self._append_log(f"HR test ({'OK' if ok else 'FAIL'}): {msg}")
+
+    def _on_open_rssi(self) -> None:
+        if self._rssi_dlg is None:
+            self._rssi_dlg = RssiMonitorDialog(
+                initial_mac=self.ed_mac.text().strip(),
+                lang=self._lang,
+                auto_start=True,
+                parent=self,
+            )
+        else:
+            self._rssi_dlg.set_language(self._lang)
+        self._rssi_dlg.show()
+        self._rssi_dlg.raise_()
 
     def shutdown(self) -> None:
-        if self._scan_thread is not None and self._scan_thread.isRunning():
-            self._scan_thread.wait(7000)
-
-    def update_snapshot(self, snap: BridgeSnapshot, *, push_chart: bool = True) -> None:
-        self._last_snap = snap
-        lang = detect_language(self._get_config().language)
-        toggle_state = (snap.running, lang)
-        if toggle_state != self._last_toggle_state:
-            self._last_toggle_state = toggle_state
-            if snap.running:
-                self.btn_osc_toggle.setText(tr(lang, "osc.stop"))
-                self.btn_osc_toggle.setObjectName("Danger")
-            else:
-                self.btn_osc_toggle.setText(tr(lang, "osc.start"))
-                self.btn_osc_toggle.setObjectName("Success")
-            self.btn_osc_toggle.style().unpolish(self.btn_osc_toggle)
-            self.btn_osc_toggle.style().polish(self.btn_osc_toggle)
-
-        if snap.hr_connected and snap.bpm > 0:
-            hr_sub = f"{snap.source} · {tr(lang, 'osc.st_ok')}"
-        elif snap.hr_status:
-            st_key = f"osc.st_{snap.hr_status}"
-            st_lbl = tr(lang, st_key)
-            hr_sub = f"{snap.source} · {snap.hr_status if st_lbl == st_key else st_lbl}"
-        else:
-            hr_sub = f"{snap.source} · --"
-        self.card_hr.set_metric(
-            f"{snap.bpm} BPM" if snap.hr_connected and snap.bpm > 0 else "--",
-            hr_sub,
-        )
-        if snap.running and push_chart:
-            self.chart.push(snap.bpm if snap.hr_connected else 0)
-
-        st = snap.telemetry
-        if st is not None:
-            if st.gpu_vendor != "unknown":
-                self._gpu_vendor = st.gpu_vendor.upper()
-                gpu_title = tr(lang, "osc.card_gpu", vendor=self._gpu_vendor)
-                if gpu_title != self._last_gpu_title:
-                    self._last_gpu_title = gpu_title
-                    self.card_gpu.title_lbl.setText(gpu_title)
-            hmd_val = f"{st.hmd_battery_pct}%{'+' if st.hmd_charging else ''}" if st.hmd_battery_pct is not None else "--"
-            self.card_hmd.set_metric(hmd_val, "WiVRn USB+" if st.hmd_charging else ("WiVRn" if st.hmd_battery_pct is not None else "--"))
-            cpu_val = f"{st.cpu_pct}%" if st.cpu_pct is not None else "--"
-            cpu_w = f"{int(round(st.cpu_power_w))}W" if st.cpu_power_w is not None else ("RAPL" if snap.rapl_denied else "--W")
-            cpu_t = f"{st.cpu_temp_c}°C" if st.cpu_temp_c is not None else "--°C"
-            self.card_cpu.set_metric(cpu_val, f"{cpu_w} · {cpu_t}")
-
-            gpu_val = f"{st.gpu_pct}%" if st.gpu_pct is not None else "--"
-            gpu_w = f"{int(round(st.gpu_power_w))}W" if st.gpu_power_w is not None else "--W"
-            gpu_t = f"{st.gpu_temp_c}°C" if st.gpu_temp_c is not None else "--°C"
-            self.card_gpu.set_metric(gpu_val, f"{gpu_w} · {gpu_t}")
-        else:
-            self.card_hmd.set_metric("--", "--")
-            self.card_cpu.set_metric("--", "--")
-            self.card_gpu.set_metric("--", "--")
-
-        if snap.chatbox_preview != self._last_preview:
-            self._last_preview = snap.chatbox_preview
-            self.preview_box.setPlainText(snap.chatbox_preview)
-        len_text = tr(lang, "osc.chars_pkts", n=len(snap.chatbox_preview), pkts=snap.packets_sent)
-        if len_text != self._last_len_text:
-            self._last_len_text = len_text
-            self.preview_len_lbl.setText(len_text)
+        if self._rssi_dlg is not None:
+            self._rssi_dlg.shutdown()
+        for t in (self._scan_thread, self._test_thread):
+            if t is not None and t.isRunning():
+                t.wait(1000)

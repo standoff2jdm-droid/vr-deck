@@ -5,7 +5,14 @@ from collections import deque
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPalette, QPen
-from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from .theme import theme_tokens
 
@@ -153,3 +160,91 @@ class HeartRateChart(QWidget):
             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight,
             f"min {min(valid)} · avg {avg:.0f} · max {max(valid)} BPM",
         )
+
+
+class StatusTile(QFrame):
+    """Clean 2x2 grid status tile with title, status pill, big value/state, and 1-click button."""
+
+    def __init__(self, title: str, action_text: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("Card")
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(10)
+
+        top = QHBoxLayout()
+        top.setSpacing(8)
+        self.lbl_title = QLabel(title)
+        self.lbl_title.setObjectName("CardTitle")
+        self.pill = StatusPill("--", "muted")
+        top.addWidget(self.lbl_title)
+        top.addStretch(1)
+        top.addWidget(self.pill)
+        root.addLayout(top)
+
+        self.lbl_value = QLabel("--")
+        self.lbl_value.setObjectName("CardValue")
+        self.lbl_sub = QLabel("")
+        self.lbl_sub.setObjectName("Muted")
+        self.lbl_sub.setWordWrap(True)
+        root.addWidget(self.lbl_value)
+        root.addWidget(self.lbl_sub)
+        root.addStretch(1)
+
+        self.btn_action = QPushButton(action_text)
+        if not action_text:
+            self.btn_action.hide()
+        root.addWidget(self.btn_action)
+
+    def set_status(self, state: str, pill_text: str, value_text: str, sub_text: str = "") -> None:
+        self.pill.set_state(state, pill_text)
+        self.lbl_value.setText(value_text)
+        self.lbl_sub.setText(sub_text)
+        self.lbl_sub.setVisible(bool(sub_text))
+
+
+class CollapsibleSection(QWidget):
+    """Unobtrusive expandable section so beginners never see advanced clutter."""
+
+    def __init__(self, title: str, expanded: bool = False, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._title = title
+        self._expanded = expanded
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(6)
+
+        self.btn_toggle = QPushButton()
+        self.btn_toggle.setObjectName("GhostLink")
+        self.btn_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_toggle.clicked.connect(self.toggle)
+
+        hdr = QHBoxLayout()
+        hdr.setContentsMargins(0, 0, 0, 0)
+        hdr.addWidget(self.btn_toggle)
+        hdr.addStretch(1)
+        root.addLayout(hdr)
+
+        self.body = QWidget()
+        self.body_layout = QVBoxLayout(self.body)
+        self.body_layout.setContentsMargins(0, 0, 0, 0)
+        self.body_layout.setSpacing(8)
+        self.body.setVisible(expanded)
+        root.addWidget(self.body)
+        self._sync_label()
+
+    def set_title(self, title: str) -> None:
+        self._title = title
+        self._sync_label()
+
+    def set_expanded(self, expanded: bool) -> None:
+        self._expanded = expanded
+        self.body.setVisible(expanded)
+        self._sync_label()
+
+    def toggle(self) -> None:
+        self.set_expanded(not self._expanded)
+
+    def _sync_label(self) -> None:
+        arrow = "▾" if self._expanded else "▸"
+        self.btn_toggle.setText(f"{arrow} {self._title}")

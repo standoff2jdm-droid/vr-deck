@@ -128,29 +128,26 @@ QMainWindow, QWidget#CentralRoot, QDialog {{
 }}
 
 QTabWidget::pane {{
-    border: 1px solid {t['border']};
-    border-radius: 6px;
+    border: none;
     background-color: {t['win']};
-    margin-top: 2px;
+    margin-top: 6px;
 }}
 
 QTabBar::tab {{
-    background-color: {t['side']};
+    background-color: transparent;
     color: {t['muted']};
-    border: 1px solid {t['border']};
-    border-bottom: none;
-    border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
-    padding: 7px 14px;
-    margin-right: 3px;
+    border: none;
+    border-radius: 8px;
+    padding: 8px 16px;
+    margin-right: 4px;
+    font-size: 13px;
     font-weight: 600;
 }}
 
 QTabBar::tab:selected {{
     background-color: {t['card']};
     color: {t['text']};
-    border-color: {t['border_strong']};
-    border-bottom: 2px solid {t['accent']};
+    border: 1px solid {t['border']};
 }}
 
 QTabBar::tab:hover:!selected {{
@@ -161,7 +158,25 @@ QTabBar::tab:hover:!selected {{
 QFrame#Card, QGroupBox {{
     background-color: {t['card']};
     border: 1px solid {t['border']};
-    border-radius: 6px;
+    border-radius: 10px;
+}}
+
+QFrame#HeroCard {{
+    background-color: {t['card']};
+    border: 1px solid {t['border_strong']};
+    border-radius: 12px;
+}}
+
+QFrame#WarnBanner {{
+    background-color: {t['warn_bg']};
+    border: 1px solid {t['warn_bd']};
+    border-radius: 10px;
+}}
+
+QFrame#ChatPreview {{
+    background-color: {t['base']};
+    border: 1px solid {t['border_strong']};
+    border-radius: 12px;
 }}
 
 QGroupBox {{
@@ -227,9 +242,9 @@ QPushButton {{
     background-color: {t['btn']};
     color: {t['btn_text']};
     border: 1px solid {t['border_strong']};
-    border-radius: 5px;
-    padding: 5px 12px;
-    min-height: 20px;
+    border-radius: 8px;
+    padding: 7px 14px;
+    min-height: 22px;
     font-weight: 600;
 }}
 
@@ -255,6 +270,33 @@ QPushButton#Primary {{
 
 QPushButton#Primary:hover {{
     background-color: {t['accent_hover']};
+}}
+
+QPushButton#HeroPrimary {{
+    background-color: {t['accent']};
+    color: {t['accent_text']};
+    border: 1px solid {t['accent']};
+    border-radius: 10px;
+    padding: 10px 22px;
+    min-height: 28px;
+    font-size: 14px;
+    font-weight: 700;
+}}
+
+QPushButton#HeroPrimary:hover {{
+    background-color: {t['accent_hover']};
+}}
+
+QPushButton#GhostLink {{
+    background-color: transparent;
+    color: {t['muted']};
+    border: none;
+    padding: 4px 6px;
+    font-weight: 600;
+}}
+
+QPushButton#GhostLink:hover {{
+    color: {t['text']};
 }}
 
 QPushButton#Success {{
