@@ -6,6 +6,7 @@ import json
 import math
 import socket
 import struct
+import subprocess
 import threading
 import time
 import urllib.request
@@ -73,6 +74,8 @@ class OscBridgeEngine:
         self._on_log = on_log
 
         self._stop_ev = threading.Event()
+        self._inprogress_hits = 0
+        self._last_bt_reset = 0.0
         self._main_thread: Optional[threading.Thread] = None
         self._http_srv: Optional[_ReuseHTTPServer] = None
         self._hr_state = {"bpm": 0, "ts": 0.0, "status": ""}
@@ -282,13 +285,32 @@ class OscBridgeEngine:
         if not was_active:
             self._log(f"[{source}] live HR active: {bpm} BPM")
 
+    def _recover_bluez_adapter(self) -> None:
+        now = time.monotonic()
+        if (now - self._last_bt_reset) < 30.0:
+            return
+        self._last_bt_reset = now
+        self._log("[ble] BlueZ stuck (InProgress) — resetting adapter...")
+        try:
+            subprocess.run(["bluetoothctl", "power", "off"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4, check=False)
+            time.sleep(1.0)
+            subprocess.run(["bluetoothctl", "power", "on"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4, check=False)
+        except Exception:
+            pass
+
     def _on_hr_status(self, source: str, status: str) -> None:
         clean = status
         low = status.lower()
         if "unlikely error" in low or "device_confirm_passkey" in low or "not permitted" in low:
             clean = "Pair band in Bluetooth settings"
         elif "inprogress" in low or "in progress" in low:
-            clean = "Bluetooth busy, retrying..."
+            clean = "Bluetooth busy, resetting..."
+            self._inprogress_hits += 1
+            if self._inprogress_hits >= 2:
+                self._inprogress_hits = 0
+                threading.Thread(target=self._recover_bluez_adapter, daemon=True).start()
+        else:
+            self._inprogress_hits = 0
         with self._lock:
             prev = self._hr_state.get("status")
             self._hr_state["status"] = clean

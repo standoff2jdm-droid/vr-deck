@@ -631,3 +631,21 @@ def test_audio_standby_guard_restores_pc_audio(monkeypatch):
     assert "source -> alsa_input.usb" in res
     assert state["sink"] == "alsa_output.usb"
     assert state["source"] == "alsa_input.usb"
+
+
+def test_osc_bluez_inprogress_auto_recovery(monkeypatch):
+    import vr_deck.osc_service as osc
+
+    eng = osc.OscBridgeEngine(AppConfig())
+    resets = []
+    monkeypatch.setattr(eng, "_recover_bluez_adapter", lambda: resets.append(1))
+    eng._on_hr_status("miband7", "[org.bluez.Error.InProgress] In Progress")
+    assert resets == []
+    eng._on_hr_status("miband7", "[org.bluez.Error.InProgress] In Progress")
+    # Background thread runs _recover_bluez_adapter shortly
+    import time as _t
+    for _ in range(20):
+        if resets:
+            break
+        _t.sleep(0.02)
+    assert resets == [1]
