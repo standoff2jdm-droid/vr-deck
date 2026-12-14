@@ -516,7 +516,29 @@ def launch_companion(cfg: AppConfig) -> tuple[bool, str]:
     return True, f"Launched {exe_name}"
 
 
+def _ensure_wivrn_openxr_runtime_file() -> None:
+    """Ensure ~/.config/openxr/1/active_runtime.json points to WiVRn before launching VRChat."""
+    candidates = [
+        Path.home() / ".local" / "share" / "openxr" / "1" / "openxr_wivrn.json",
+        Path("/usr/share/openxr/1/openxr_wivrn.json"),
+    ]
+    target = next((p for p in candidates if p.is_file()), None)
+    if target is None:
+        return
+    active = Path.home() / ".config" / "openxr" / "1" / "active_runtime.json"
+    active.parent.mkdir(parents=True, exist_ok=True)
+    if active.is_symlink() or active.exists():
+        try:
+            if active.resolve() == target.resolve():
+                return
+        except OSError:
+            pass
+        active.unlink(missing_ok=True)
+    active.symlink_to(target)
+
+
 def launch_vrchat(cfg: AppConfig) -> tuple[bool, str]:
+    _ensure_wivrn_openxr_runtime_file()
     cmd_str = cfg.steam_launch_cmd.strip() or "steam steam://launch/438100/VR"
     try:
         parts = shlex.split(cmd_str)
