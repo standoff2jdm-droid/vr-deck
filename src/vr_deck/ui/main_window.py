@@ -29,7 +29,7 @@ from .. import __version__
 from ..config import AppConfig, load_config, save_config, xdg_config_home
 from ..i18n import detect_language, tr
 from ..osc_service import BridgeSnapshot, OscBridgeEngine
-from ..preflight import apply_rapl_permission_fix
+from ..preflight import apply_rapl_permission_fix, open_wivrn_firewall_ports
 from ..vr_session import (
     VrStatus,
     gui_log_path,
@@ -544,6 +544,14 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "RAPL", msg)
         elif action_id == "wire_wivrn_hook":
             self._wire_hook_action()
+        elif action_id == "open_wivrn_ports":
+            ok, msg = open_wivrn_firewall_ports()
+            self._append_log("session", msg)
+            self.tab_started.refresh_checks()
+            if ok:
+                QMessageBox.information(self, "Firewall", msg)
+            else:
+                QMessageBox.warning(self, "Firewall", msg)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if not self._quitting and self._cfg.minimize_to_tray and QSystemTrayIcon.isSystemTrayAvailable():

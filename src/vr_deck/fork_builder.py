@@ -27,6 +27,7 @@ _WIVRN_BUILD_DEPS: tuple[tuple[str, str, str, str], ...] = (
     ("tool", "glslangValidator", "glslang", "glslang-tools"),
     ("tool", "gdbus-codegen", "glib2-devel", "libglib2.0-dev-bin"),
     ("tool", "msgfmt", "gettext", "gettext"),
+    ("tool", "adb", "android-tools", "adb"),
     ("path", "/usr/include/vulkan/vulkan.h", "vulkan-headers", "libvulkan-dev"),
     ("pc", "vulkan", "vulkan-icd-loader", "libvulkan-dev"),
     ("pc", "openssl", "openssl", "libssl-dev"),
@@ -163,6 +164,7 @@ _FEDORA_PKG_OVERRIDES: dict[str, str] = {
     "nodejs": "nodejs",
     "npm": "npm",
     "webkit2gtk-4.1": "webkit2gtk4.1-devel",
+    "android-tools": "android-tools",
     "gtk3": "gtk3-devel",
     "libayatana-appindicator": "libayatana-appindicator-gtk3-devel",
 }

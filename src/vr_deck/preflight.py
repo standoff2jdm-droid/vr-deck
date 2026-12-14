@@ -523,6 +523,65 @@ def _check_build_deps(cfg: AppConfig) -> CheckResult:
     )
 
 
+def _systemd_unit_active(unit: str) -> bool:
+    try:
+        proc = subprocess.run(
+            ["systemctl", "is-active", "--quiet", unit],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            check=False,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
+def _check_firewall() -> CheckResult:
+    if _systemd_unit_active("ufw"):
+        return CheckResult(
+            check_id="firewall",
+            title="Firewall (WiVRn Ports)",
+            status="warn",
+            summary="UFW firewall active — ensure 9757/tcp, 9757/udp, and 5353/udp are allowed",
+            detail="Headset Wi-Fi connection and mDNS discovery require TCP/UDP 9757 and UDP 5353.",
+            command_hint="sudo ufw allow 9757/tcp && sudo ufw allow 9757/udp && sudo ufw allow 5353/udp",
+            action_id="open_wivrn_ports",
+            action_label="Open WiVRn Ports",
+        )
+    if _systemd_unit_active("firewalld"):
+        try:
+            ports = subprocess.check_output(["firewall-cmd", "--list-ports"], text=True, timeout=2)
+            svcs = subprocess.check_output(["firewall-cmd", "--list-services"], text=True, timeout=2)
+            if "9757/tcp" in ports and "9757/udp" in ports and "mdns" in svcs:
+                return CheckResult(
+                    check_id="firewall",
+                    title="Firewall (WiVRn Ports)",
+                    status="ok",
+                    summary="firewalld allows WiVRn (9757) and mDNS (5353)",
+                    detail=f"Ports: {ports.strip()}\nServices: {svcs.strip()}",
+                )
+        except Exception:
+            pass
+        return CheckResult(
+            check_id="firewall",
+            title="Firewall (WiVRn Ports)",
+            status="warn",
+            summary="firewalld active — open 9757/tcp, 9757/udp, and mdns",
+            detail="Headset Wi-Fi connection and mDNS discovery require TCP/UDP 9757 and mDNS.",
+            command_hint="sudo firewall-cmd --permanent --add-port=9757/tcp --add-port=9757/udp --add-service=mdns && sudo firewall-cmd --reload",
+            action_id="open_wivrn_ports",
+            action_label="Open WiVRn Ports",
+        )
+    return CheckResult(
+        check_id="firewall",
+        title="Firewall (WiVRn Ports)",
+        status="ok",
+        summary="No blocking UFW/firewalld service active",
+        detail="WiVRn (9757/tcp, 9757/udp) and mDNS (5353/udp) are not blocked by UFW or firewalld.",
+    )
+
+
 def run_preflight_checks(cfg: AppConfig) -> list[CheckResult]:
     """Run all environment readiness checks cleanly across Intel/AMD CPUs and NVIDIA/AMD GPUs."""
     distro = detect_distro_id()
@@ -535,8 +594,25 @@ def run_preflight_checks(cfg: AppConfig) -> list[CheckResult]:
         _check_gpu_and_hmd(distro),
         _check_wivrn_hook(),
         _check_steam_vr(),
+        _check_firewall(),
         _check_build_deps(cfg),
     ]
+
+
+def open_wivrn_firewall_ports() -> tuple[bool, str]:
+    """Open WiVRn (9757/tcp, 9757/udp) and mDNS (5353/udp) ports via pkexec."""
+    if not shutil.which("pkexec"):
+        return False, "pkexec not found; open ports 9757/tcp, 9757/udp, 5353/udp with sudo."
+    if _systemd_unit_active("ufw"):
+        script = "ufw allow 9757/tcp && ufw allow 9757/udp && ufw allow 5353/udp"
+    elif _systemd_unit_active("firewalld"):
+        script = "firewall-cmd --permanent --add-port=9757/tcp --add-port=9757/udp --add-service=mdns && firewall-cmd --reload"
+    else:
+        return True, "No active UFW or firewalld service detected."
+    proc = subprocess.run(["pkexec", "sh", "-c", script], capture_output=True, text=True, check=False)
+    if proc.returncode == 0:
+        return True, "Opened WiVRn ports (9757/tcp, 9757/udp, 5353/udp)."
+    return False, (proc.stderr or proc.stdout or f"pkexec exit {proc.returncode}").strip()
 
 
 def apply_rapl_permission_fix() -> tuple[bool, str]:
