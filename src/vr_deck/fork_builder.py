@@ -608,13 +608,63 @@ def check_aur_package(pkg_name: str = "vrcx-0-bin") -> tuple[bool, str]:
         return False, f"AUR check failed for '{pkg_name}': {exc}"
 
 
+def _download_github_asset(
+    repo: str,
+    asset_match: Callable[[str], bool],
+    dest: Path,
+    tag_label: str,
+    log_cb: Callable[[str], None],
+    stop_ev: Optional[threading.Event] = None,
+) -> tuple[bool, str]:
+    """Download a matching release asset from GitHub Releases to `dest` atomically."""
+    api_url = f"https://api.github.com/repos/{repo}/releases/latest"
+    log_cb(f"[{tag_label}] checking latest GitHub release...")
+    try:
+        req = urllib.request.Request(api_url, headers={"User-Agent": "vr-deck"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            release = json.load(resp)
+        dl_url = next(
+            (a["browser_download_url"] for a in release.get("assets", []) if asset_match(str(a.get("name") or ""))),
+            None,
+        )
+        if not dl_url:
+            return False, f"Matching asset not found in latest {repo} release"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(f"{dest.name}.tmp")
+        log_cb(f"[{tag_label}] downloading {dl_url}...")
+        dl_req = urllib.request.Request(dl_url, headers={"User-Agent": "vr-deck"})
+        with urllib.request.urlopen(dl_req, timeout=120) as src, tmp.open("wb") as dst:
+            total = int(src.headers.get("Content-Length") or 0)
+            read_bytes = 0
+            last_pct = -1
+            while True:
+                if stop_ev is not None and stop_ev.is_set():
+                    tmp.unlink(missing_ok=True)
+                    return False, "Download cancelled"
+                chunk = src.read(262144)
+                if not chunk:
+                    break
+                dst.write(chunk)
+                read_bytes += len(chunk)
+                if total > 0:
+                    pct = int(read_bytes * 100 / total)
+                    if pct // 10 != last_pct // 10:
+                        last_pct = pct
+                        log_cb(f"[{tag_label}] downloaded {pct}% ({read_bytes // (1024 * 1024)} MB)")
+        os.chmod(tmp, 0o755)
+        tmp.replace(dest)
+        return True, str(dest)
+    except Exception as exc:
+        return False, f"{tag_label} download failed: {exc}"
+
+
 def install_vrcx0(
     mode: str,
     cfg: AppConfig,
     log_cb: Callable[[str], None],
     stop_ev: Optional[threading.Event] = None,
 ) -> tuple[bool, str]:
-    """Install/build VRCX-0 from AUR (vrcx-0-bin), local src/vrcx-0, or detect existing binary."""
+    """Install VRCX-0 from AUR (vrcx-0-bin), AppImage (auto-download), or build from source."""
     if mode == "skip":
         return True, "Skipped VRCX-0"
     if mode == "aur":
@@ -642,7 +692,33 @@ def install_vrcx0(
         if found:
             cfg.companion_cmd = found
             return True, found
-        return False, "No local VRCX-0 binary/AppImage found"
+        dest = Path.home() / ".local" / "bin" / "vrcx-0"
+        arch = platform.machine().lower()
+        arch_tag = "aarch64" if arch in ("aarch64", "arm64") else "x86_64"
+        ok_dl, res_dl = _download_github_asset(
+            "Map1en/VRCX-0",
+            lambda n: n.endswith(".AppImage") and arch_tag in n,
+            dest,
+            "vrcx-0",
+            log_cb,
+            stop_ev,
+        )
+        if not ok_dl:
+            return False, res_dl
+        app_dir = Path.home() / ".local" / "share" / "applications"
+        app_dir.mkdir(parents=True, exist_ok=True)
+        (app_dir / "vrcx-0.desktop").write_text(
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=VRCX-0\n"
+            "Comment=VRChat Companion (Tauri)\n"
+            f"Exec={dest}\n"
+            "Terminal=false\n"
+            "Categories=Game;Utility;\n",
+            encoding="utf-8",
+        )
+        cfg.companion_cmd = str(dest)
+        return True, str(dest)
 
     ok_deps, msg_deps = _require_build_deps(("vrcx0",), log_cb)
     if not ok_deps:

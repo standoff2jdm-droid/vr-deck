@@ -6,7 +6,6 @@ from typing import Callable
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QDialog,
     QFrame,
@@ -230,10 +229,26 @@ class SetupWizard(QDialog):
         self.lbl_summary.setWordWrap(True)
         c_lay.addWidget(self.lbl_summary)
 
-        self.chk_vrcx_aur = QCheckBox()
         self._aur_helper = find_aur_helper() if detect_distro_id() == "arch" else None
-        self.chk_vrcx_aur.setVisible(bool(self._aur_helper) and not shutil.which("vrcx-0"))
-        c_lay.addWidget(self.chk_vrcx_aur)
+
+        self.w_slimevr = QWidget()
+        sl_row = QHBoxLayout(self.w_slimevr)
+        sl_row.setContentsMargins(0, 0, 0, 0)
+        self.lbl_slimevr = QLabel()
+        self.cmb_slimevr = QComboBox()
+        sl_row.addWidget(self.lbl_slimevr)
+        sl_row.addWidget(self.cmb_slimevr, 1)
+        c_lay.addWidget(self.w_slimevr)
+
+        self.w_vrcx = QWidget()
+        vx_row = QHBoxLayout(self.w_vrcx)
+        vx_row.setContentsMargins(0, 0, 0, 0)
+        self.lbl_vrcx = QLabel()
+        self.cmb_vrcx = QComboBox()
+        vx_row.addWidget(self.lbl_vrcx)
+        vx_row.addWidget(self.cmb_vrcx, 1)
+        self.w_vrcx.setVisible(not shutil.which("vrcx-0"))
+        c_lay.addWidget(self.w_vrcx)
 
         self.progress = QProgressBar()
         self.progress.setRange(0, 0)
@@ -298,8 +313,30 @@ class SetupWizard(QDialog):
         self.lbl_s3_sub.setText(tr(lang, "wiz2.setup_sub"))
         self.btn_back.setText(tr(lang, "wiz2.back_btn"))
         self.btn_skip.setText(tr(lang, "wiz2.skip_btn"))
+
+        self.lbl_slimevr.setText(tr(lang, "wiz2.slimevr_lbl"))
+        cur_sl = self.cmb_slimevr.currentData() or "skip"
+        self.cmb_slimevr.clear()
+        self.cmb_slimevr.addItem(tr(lang, "wiz2.slimevr_skip"), "skip")
+        self.cmb_slimevr.addItem(tr(lang, "wiz2.slimevr_appimage"), "appimage")
+        self.cmb_slimevr.addItem(tr(lang, "wiz2.slimevr_flatpak"), "flatpak")
         if self._aur_helper:
-            self.chk_vrcx_aur.setText(tr(lang, "wiz2.vrcx_aur", helper=self._aur_helper))
+            self.cmb_slimevr.addItem(tr(lang, "wiz2.slimevr_aur", helper=self._aur_helper), "aur")
+        idx_sl = self.cmb_slimevr.findData(cur_sl)
+        if idx_sl >= 0:
+            self.cmb_slimevr.setCurrentIndex(idx_sl)
+
+        self.lbl_vrcx.setText(tr(lang, "wiz2.vrcx_lbl"))
+        cur_vx = self.cmb_vrcx.currentData() or "skip"
+        self.cmb_vrcx.clear()
+        self.cmb_vrcx.addItem(tr(lang, "wiz2.vrcx_skip"), "skip")
+        if self._aur_helper:
+            self.cmb_vrcx.addItem(tr(lang, "wiz2.vrcx_aur", helper=self._aur_helper), "aur")
+        self.cmb_vrcx.addItem(tr(lang, "wiz2.vrcx_appimage"), "appimage")
+        idx_vx = self.cmb_vrcx.findData(cur_vx)
+        if idx_vx >= 0:
+            self.cmb_vrcx.setCurrentIndex(idx_vx)
+
         self._on_hr_changed()
         self._sync_nav()
 
@@ -311,6 +348,7 @@ class SetupWizard(QDialog):
         for k, pill in self._s1_pills.items():
             ok = bool(self._installed.get(k))
             pill.set_state("ok" if ok else "warn", "✓" if ok else "—")
+        self.w_slimevr.setVisible(not bool(self._installed.get("slimevr")))
 
     def _on_lang_changed(self) -> None:
         if self._syncing:
@@ -409,9 +447,15 @@ class SetupWizard(QDialog):
         cfg = self._get_cfg()
         do_wivrn = not bool(self._installed.get("wivrn"))
         do_wayvr = not bool(self._installed.get("wayvr"))
-        do_vrcx = self.chk_vrcx_aur.isVisible() and self.chk_vrcx_aur.isChecked()
+        sl_mode = str(self.cmb_slimevr.currentData() or "skip") if self.w_slimevr.isVisible() else "skip"
+        vx_mode = str(self.cmb_vrcx.currentData() or "skip") if self.w_vrcx.isVisible() else "skip"
+        do_slimevr = sl_mode != "skip"
+        do_vrcx = vx_mode != "skip"
+        if do_slimevr:
+            cfg.slimevr_mode = sl_mode
         if do_vrcx:
-            cfg.vrcx_mode = "aur"
+            cfg.vrcx_mode = vx_mode
+        if do_slimevr or do_vrcx:
             self._save_cfg(cfg)
         self.progress.show()
         self.btn_next.setEnabled(False)
@@ -424,7 +468,7 @@ class SetupWizard(QDialog):
             do_wivrn=do_wivrn,
             do_wayvr=do_wayvr,
             do_vrcx=do_vrcx,
-            do_slimevr=False,
+            do_slimevr=do_slimevr,
             do_rapl=True,
             do_hook=True,
             auto_install_deps=True,
