@@ -719,12 +719,13 @@ def run_wivrn_session_hook(cfg: AppConfig, vr_deck_exe: Optional[str] = None) ->
 
 
 class AudioStandbyGuard:
-    """Restore PC default sink/source when WiVRn headset audio is suspended or disconnected."""
+    """Switch PipeWire default sink/source to WiVRn when active and restore PC audio on standby/disconnect."""
 
     def __init__(self) -> None:
         self._saved_sink: Optional[str] = None
         self._saved_source: Optional[str] = None
         self._suspend_streak: int = 0
+        self._switched_to_wivrn: bool = False
 
     @staticmethod
     def _pactl_out(*args: str) -> str:
@@ -759,8 +760,18 @@ class AudioStandbyGuard:
                 return name
         return next((n for n in sources if n != "wivrn.source" and not n.endswith(".monitor")), None)
 
+    @classmethod
+    def _move_active_streams(cls, kind: str, target: str) -> None:
+        """Move active client audio streams (skipping internal virtual/filter nodes) to target."""
+        list_cmd = "sink-inputs" if kind == "sink" else "source-outputs"
+        move_cmd = "move-sink-input" if kind == "sink" else "move-source-output"
+        for line in cls._pactl_out("list", "short", list_cmd).splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 3 and parts[0].strip().isdigit() and parts[2].strip() not in ("", "-"):
+                cls._pactl_out(move_cmd, parts[0].strip(), target)
+
     def tick(self, wivrn_active: bool) -> list[str]:
-        """Check PipeWire defaults; remember PC devices and restore them during WiVRn standby."""
+        """Auto-switch PipeWire defaults to WiVRn on connect and restore PC devices on standby/disconnect."""
         if not shutil.which("pactl"):
             return []
         cur_sink = self._pactl_out("get-default-sink")
@@ -770,10 +781,6 @@ class AudioStandbyGuard:
         if cur_source and cur_source != "wivrn.source" and not cur_source.endswith(".monitor"):
             self._saved_source = cur_source
 
-        if cur_sink != "wivrn.sink" and cur_source != "wivrn.source":
-            self._suspend_streak = 0
-            return []
-
         sinks = self._parse_short(self._pactl_out("list", "short", "sinks"))
         sources = self._parse_short(self._pactl_out("list", "short", "sources"))
 
@@ -782,6 +789,23 @@ class AudioStandbyGuard:
 
         if wivrn_active and not (wivrn_sink_idle and wivrn_src_idle):
             self._suspend_streak = 0
+            switched: list[str] = []
+            if not self._switched_to_wivrn:
+                self._switched_to_wivrn = True
+                if not wivrn_sink_idle and cur_sink != "wivrn.sink":
+                    self._pactl_out("set-default-sink", "wivrn.sink")
+                    self._move_active_streams("sink", "wivrn.sink")
+                    switched.append("sink -> wivrn.sink")
+                if not wivrn_src_idle and cur_source != "wivrn.source":
+                    self._pactl_out("set-default-source", "wivrn.source")
+                    self._move_active_streams("source", "wivrn.source")
+                    switched.append("source -> wivrn.source")
+            return switched
+
+        if cur_sink != "wivrn.sink" and cur_source != "wivrn.source":
+            self._suspend_streak = 0
+            if not wivrn_active:
+                self._switched_to_wivrn = False
             return []
 
         if wivrn_active:
@@ -789,16 +813,19 @@ class AudioStandbyGuard:
             if self._suspend_streak < 2:
                 return []
 
+        self._switched_to_wivrn = False
         restored: list[str] = []
-        if cur_sink == "wivrn.sink" and wivrn_sink_idle:
+        if cur_sink == "wivrn.sink" and (not wivrn_active or wivrn_sink_idle):
             target_sink = self._saved_sink if (self._saved_sink and self._saved_sink in sinks) else self._pick_pc_sink(sinks)
             if target_sink:
                 self._pactl_out("set-default-sink", target_sink)
+                self._move_active_streams("sink", target_sink)
                 restored.append(f"sink -> {target_sink}")
-        if cur_source == "wivrn.source" and wivrn_src_idle:
+        if cur_source == "wivrn.source" and (not wivrn_active or wivrn_src_idle):
             target_src = self._saved_source if (self._saved_source and self._saved_source in sources) else self._pick_pc_source(sources)
             if target_src:
                 self._pactl_out("set-default-source", target_src)
+                self._move_active_streams("source", target_src)
                 restored.append(f"source -> {target_src}")
         return restored
 

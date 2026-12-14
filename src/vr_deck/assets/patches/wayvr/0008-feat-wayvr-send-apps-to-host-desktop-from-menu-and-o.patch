@@ -1,0 +1,294 @@
+From f3c4e07771afc018e5a70e54eb37547ecd6aa21d Mon Sep 17 00:00:00 2001
+From: xzen <standoff2jdm@gmail.com>
+Date: Tue, 15 Dec 2026 02:44:43 +0700
+Subject: [PATCH] feat(wayvr): send apps to host desktop from menu and on WayVR
+ close
+
+---
+ wayvr/src/assets/gui/decor.xml     |  4 ++
+ wayvr/src/assets/gui/keyboard.xml  |  1 +
+ wayvr/src/assets/lang/en.json      |  3 +-
+ wayvr/src/assets/lang/ru.json      |  3 +-
+ wayvr/src/backend/wayvr/mod.rs     | 10 ++++
+ wayvr/src/backend/wayvr/process.rs | 89 ++++++++++++++++++++++++++++++
+ wayvr/src/gui/panel/button.rs      | 25 +++++++++
+ wayvr/src/overlays/wayvr.rs        | 16 ++++++
+ 8 files changed, 149 insertions(+), 2 deletions(-)
+
+diff --git a/wayvr/src/assets/gui/decor.xml b/wayvr/src/assets/gui/decor.xml
+index b7a54db..d6f34fb 100644
+--- a/wayvr/src/assets/gui/decor.xml
++++ b/wayvr/src/assets/gui/decor.xml
+@@ -16,6 +16,10 @@
+       >
+         <label id="title" text="~title" margin_left="8" color="on_background" size="22" weight="bold" />
+         <div gap="4">
++          <Button macro="window_button" _release="::DecorSendToDesktop" tooltip="BAR.SEND_TO_DESKTOP" tooltip_side="bottom">
++            <sprite macro="window_button_icon" src="@/edit/screen.svg" />
++          </Button>
++
+           <Button macro="window_button" _release="::EditToggle">
+             <sprite macro="window_button_icon" src="@/watch/edit.svg" />
+           </Button>
+diff --git a/wayvr/src/assets/gui/keyboard.xml b/wayvr/src/assets/gui/keyboard.xml
+index 2de533d..6600e50 100644
+--- a/wayvr/src/assets/gui/keyboard.xml
++++ b/wayvr/src/assets/gui/keyboard.xml
+@@ -104,6 +104,7 @@
+       <!-- title text="${name}" /-->
+       <cell translation="BAR.TOGGLE_VISIBILITY" _press="::OverlayToggle ${name}" />
+       <cell translation="BAR.RESET_POSITION" _press="::OverlayReset ${name}" />
++      <cell translation="BAR.SEND_TO_DESKTOP" _press="::WvrOverlaySendToDesktop ${name}" />
+       <cell translation="BAR.CLOSE_APP" _press="::WvrOverlayTermProcess ${name}" />
+       <cell translation="BAR.FORCE_CLOSE_APP" _press="::WvrOverlayKillProcess ${name}" />
+     </context_menu>
+diff --git a/wayvr/src/assets/lang/en.json b/wayvr/src/assets/lang/en.json
+index cbccf6a..45a24ff 100644
+--- a/wayvr/src/assets/lang/en.json
++++ b/wayvr/src/assets/lang/en.json
+@@ -36,7 +36,8 @@
+ 		},
+ 		"RELOAD_FROM_DISK": "Reload XML from disk",
+ 		"RESET_POSITION": "Reset position",
+-		"TOGGLE_VISIBILITY": "Toggle visibility"
++		"TOGGLE_VISIBILITY": "Toggle visibility",
++		"SEND_TO_DESKTOP": "Send to desktop"
+ 	},
+ 	"DEFAULT": "Default",
+ 	"DISABLED": "Disabled",
+diff --git a/wayvr/src/assets/lang/ru.json b/wayvr/src/assets/lang/ru.json
+index 920ec8c..4b19e30 100644
+--- a/wayvr/src/assets/lang/ru.json
++++ b/wayvr/src/assets/lang/ru.json
+@@ -36,7 +36,8 @@
+ 		},
+ 		"RELOAD_FROM_DISK": "Перезагрузить XML с диска",
+ 		"RESET_POSITION": "Сбросить позицию",
+-		"TOGGLE_VISIBILITY": "Показать / скрыть"
++		"TOGGLE_VISIBILITY": "Показать / скрыть",
++		"SEND_TO_DESKTOP": "Отправить на рабочий стол"
+ 	},
+ 	"DEFAULT": "По умолчанию",
+ 	"DISABLED": "Отключено",
+diff --git a/wayvr/src/backend/wayvr/mod.rs b/wayvr/src/backend/wayvr/mod.rs
+index d47ed55..48e04de 100644
+--- a/wayvr/src/backend/wayvr/mod.rs
++++ b/wayvr/src/backend/wayvr/mod.rs
+@@ -1032,6 +1032,15 @@ impl WvrServerState {
+             .send(WayVRTask::ProcessTerminationRequest(process_handle, signal));
+     }
+ 
++    pub fn send_window_to_desktop(&mut self, window_handle: window::WindowHandle) {
++        if let Some(w) = self.wm.windows.get(window_handle) {
++            let process_handle = w.process;
++            if let Some(process::Process::Managed(p)) = self.processes.get_mut(process_handle) {
++                p.send_to_desktop();
++            }
++        }
++    }
++
+     pub fn close_window(&mut self, window_handle: window::WindowHandle) {
+         self.tasks
+             .send(WayVRTask::CloseWindowRequest(window_handle));
+@@ -1842,6 +1851,7 @@ impl WvrServerState {
+                 icon: icon.map(Arc::from),
+                 resolution,
+                 pos_mode,
++                sent_to_desktop: false,
+             }));
+ 
+         Ok(handle)
+diff --git a/wayvr/src/backend/wayvr/process.rs b/wayvr/src/backend/wayvr/process.rs
+index 3277e3d..a2b3f8f 100644
+--- a/wayvr/src/backend/wayvr/process.rs
++++ b/wayvr/src/backend/wayvr/process.rs
+@@ -18,6 +18,7 @@ pub struct WayVRProcess {
+     pub icon: Option<Arc<str>>,
+ 
+     pub userdata: HashMap<String, String>,
++    pub sent_to_desktop: bool,
+ }
+ 
+ #[derive(Debug)]
+@@ -88,6 +89,11 @@ impl Process {
+ impl Drop for WayVRProcess {
+     fn drop(&mut self) {
+         if self.is_running() {
++            if !self.sent_to_desktop
++                && !crate::RESTART.load(std::sync::atomic::Ordering::Relaxed)
++            {
++                self.relaunch_on_host_desktop();
++            }
+             log::info!(
+                 "Sending SIGTERM (graceful exit) to process {} ({})",
+                 self.child.id(),
+@@ -99,6 +105,89 @@ impl Drop for WayVRProcess {
+ }
+ 
+ impl WayVRProcess {
++    pub fn relaunch_on_host_desktop(&self) {
++        let (real_exec, real_args): (&str, &[String]) =
++            if self.exec_path.ends_with("cage") {
++                if let Some(pos) = self.args.iter().position(|a| a == "--")
++                    && pos + 1 < self.args.len()
++                {
++                    (&self.args[pos + 1], &self.args[pos + 2..])
++                } else if !self.args.is_empty() {
++                    (&self.args[0], &self.args[1..])
++                } else {
++                    (&self.exec_path, &self.args)
++                }
++            } else {
++                (&self.exec_path, &self.args)
++            };
++
++        if real_exec.ends_with("xwayland-satellite") {
++            return;
++        }
++
++        let env_pairs: Vec<(&str, &str)> = self
++            .env
++            .iter()
++            .filter(|(k, _)| {
++                !matches!(
++                    k.as_str(),
++                    "WAYLAND_DISPLAY" | "DISPLAY" | "WAYVR_AUTH_KEY" | "XDG_SESSION_TYPE"
++                )
++            })
++            .map(|(k, v)| (k.as_str(), v.as_str()))
++            .collect();
++
++        let mut cmd = std::process::Command::new("systemd-run");
++        cmd.arg("--user").arg("--collect").arg("--quiet");
++        if let Some(wd) = &self.working_dir {
++            cmd.arg(format!("--working-directory={wd}"));
++        }
++        for (k, v) in &env_pairs {
++            cmd.arg("-E").arg(format!("{k}={v}"));
++        }
++        cmd.arg("--").arg(real_exec).args(real_args);
++
++        match cmd.spawn() {
++            Ok(_) => {
++                log::info!("Relaunched {} on host desktop via systemd-run", real_exec);
++                return;
++            }
++            Err(e) => {
++                log::warn!("systemd-run failed for host relaunch ({e}); falling back to setsid");
++            }
++        }
++
++        let mut fallback = std::process::Command::new(real_exec);
++        fallback.args(real_args);
++        if let Some(wd) = &self.working_dir {
++            fallback.current_dir(wd);
++        }
++        for (k, v) in &env_pairs {
++            fallback.env(k, v);
++        }
++        #[cfg(unix)]
++        {
++            use std::os::unix::process::CommandExt;
++            unsafe {
++                fallback.pre_exec(|| {
++                    libc::setsid();
++                    Ok(())
++                });
++            }
++        }
++        if let Err(e) = fallback.spawn() {
++            log::warn!("Failed to relaunch {real_exec} on host desktop: {e}");
++        }
++    }
++
++    pub fn send_to_desktop(&mut self) {
++        if self.sent_to_desktop {
++            return;
++        }
++        self.sent_to_desktop = true;
++        self.relaunch_on_host_desktop();
++        self.kill(libc::SIGTERM);
++    }
+     fn is_running(&mut self) -> bool {
+         match self.child.try_wait() {
+             Ok(Some(_exit_status)) => false,
+diff --git a/wayvr/src/gui/panel/button.rs b/wayvr/src/gui/panel/button.rs
+index 564339d..abc2882 100644
+--- a/wayvr/src/gui/panel/button.rs
++++ b/wayvr/src/gui/panel/button.rs
+@@ -467,6 +467,31 @@ pub(super) fn setup_custom_button<S: 'static>(
+                         Ok(EventResult::Consumed)
+                     })
+                 }
++                "::WvrOverlaySendToDesktop" => {
++                    let arg: Arc<str> = args.collect::<Vec<_>>().join(" ").into();
++                    if arg.is_empty() {
++                        log_cmd_missing_arg(parser_state, TAG, name, command);
++                        return;
++                    }
++
++                    Box::new(move |_common, data, app, _| {
++                        if !test_button(data) || !test_duration(&button, app) {
++                            return Ok(EventResult::Pass);
++                        }
++
++                        app.tasks.enqueue(TaskType::Overlay(OverlayTask::Modify(
++                            OverlaySelector::Name(arg.clone()),
++                            Box::new(move |app, owc| {
++                                let _ = owc.backend.notify(
++                                    app,
++                                    OverlayEventData::WvrCommand(WvrCommand::SendToDesktop),
++                                );
++                            }),
++                        )));
++
++                        Ok(EventResult::Consumed)
++                    })
++                }
+                 "::WvrOverlayKillProcess" | "::WvrOverlayTermProcess" => {
+                     let arg: Arc<str> = args.collect::<Vec<_>>().join(" ").into();
+                     if arg.is_empty() {
+diff --git a/wayvr/src/overlays/wayvr.rs b/wayvr/src/overlays/wayvr.rs
+index 640939c..65c27af 100644
+--- a/wayvr/src/overlays/wayvr.rs
++++ b/wayvr/src/overlays/wayvr.rs
+@@ -78,6 +78,7 @@ pub enum WvrCommand {
+     SetIcon(Arc<str>),
+     CloseWindow,
+     KillProcess(KillSignal),
++    SendToDesktop,
+ }
+ 
+ fn cursor_surface(surface: &WlSurface) -> Option<CursorSurface> {
+@@ -346,6 +347,15 @@ impl WvrWindowBackend {
+                         let button = button.clone();
+ 
+                         let callback: EventCallback<AppState, WindowHandle> = match command {
++                            "::DecorSendToDesktop" => Box::new(move |_common, data, app, state| {
++                                if !test_button(data) || !test_duration(&button, app) {
++                                    return Ok(EventResult::Pass);
++                                }
++
++                                app.wvr_server.as_mut().unwrap().send_window_to_desktop(*state);
++
++                                Ok(EventResult::Consumed)
++                            }),
+                             "::DecorCloseWindow" => Box::new(move |_common, data, app, state| {
+                                 if !test_button(data) || !test_duration(&button, app) {
+                                     return Ok(EventResult::Pass);
+@@ -1083,6 +1093,12 @@ impl OverlayBackend for WvrWindowBackend {
+                 };
+                 wvr_server.terminate_process(p.process, signal);
+             }
++            OverlayEventData::WvrCommand(WvrCommand::SendToDesktop) => {
++                app.wvr_server
++                    .as_mut()
++                    .unwrap()
++                    .send_window_to_desktop(self.window);
++            }
+             OverlayEventData::ResizeRequest(new_size) => {
+                 let wvr_server = app.wvr_server.as_mut().unwrap();
+                 let Some(win) = wvr_server.wm.windows.get_mut(self.window) else {
+-- 
+2.56.1
+

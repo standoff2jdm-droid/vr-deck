@@ -1,0 +1,76 @@
+From dde42d06c0ae85c68dc62359e46d9bf40ff60d78 Mon Sep 17 00:00:00 2001
+From: xzen <standoff2jdm@gmail.com>
+Date: Tue, 15 Dec 2026 02:22:46 +0700
+Subject: [PATCH] fix(wayvr): save timezones, map ru to ru_RU locale, and show
+ app window on spawn
+
+---
+ wayvr/src/config.rs            |  2 ++
+ wayvr/src/gui/panel/label.rs   | 10 +++++++---
+ wayvr/src/windowing/manager.rs |  9 ++++++++-
+ 3 files changed, 17 insertions(+), 4 deletions(-)
+
+diff --git a/wayvr/src/config.rs b/wayvr/src/config.rs
+index 05bde32..eae2def 100644
+--- a/wayvr/src/config.rs
++++ b/wayvr/src/config.rs
+@@ -173,6 +173,7 @@ pub struct AutoSettings {
+     pub middle_grabs_single: bool,
+     pub stt_provider: SttProviderKind,
+     pub whisper_recent_languages: Vec<Arc<str>>,
++    pub timezones: Vec<String>,
+     pub config_version: u32,
+ }
+ 
+@@ -254,6 +255,7 @@ pub fn save_settings(config: &GeneralConfig) -> anyhow::Result<()> {
+         middle_grabs_single: config.middle_grabs_single,
+         stt_provider: config.stt_provider,
+         whisper_recent_languages: config.whisper_recent_languages.clone(),
++        timezones: config.timezones.clone(),
+         config_version: CONFIG_VERSION,
+     };
+ 
+diff --git a/wayvr/src/gui/panel/label.rs b/wayvr/src/gui/panel/label.rs
+index 3ea3283..cc19524 100644
+--- a/wayvr/src/gui/panel/label.rs
++++ b/wayvr/src/gui/panel/label.rs
+@@ -154,9 +154,13 @@ pub(super) fn setup_custom_label<S: 'static>(
+                 locale: {
+                     let i18n = app.wgui_globals.i18n();
+                     let locale = i18n.get_locale();
+-                    match pure_rust_locales::Locale::try_from(locale.to_string().as_str()) {
+-                        Ok(loc) => loc,
+-                        Err(_) => pure_rust_locales::Locale::en_US,
++                    let loc_str = locale.to_string();
++                    match loc_str.as_str() {
++                        "ru" | "ru_RU" => pure_rust_locales::Locale::ru_RU,
++                        other => match pure_rust_locales::Locale::try_from(other) {
++                            Ok(loc) => loc,
++                            Err(_) => pure_rust_locales::Locale::en_US,
++                        },
+                     }
+                 },
+             };
+diff --git a/wayvr/src/windowing/manager.rs b/wayvr/src/windowing/manager.rs
+index 48a92b1..e2d7c58 100644
+--- a/wayvr/src/windowing/manager.rs
++++ b/wayvr/src/windowing/manager.rs
+@@ -1446,7 +1446,14 @@ impl<T> OverlayWindowManager<T> {
+                 let Some(state) = set.inactive_overlays.arc_rm(&name) else {
+                     continue;
+                 };
+-                if self.current_set == Some(i) {
++                if self.current_set == Some(i)
++                    || (self.current_set.is_none()
++                        && show_on_spawn
++                        && self.overlays[oid].config.category == OverlayCategory::WayVR)
++                {
++                    if self.current_set.is_none() {
++                        self.current_set = Some(i);
++                    }
+                     let o = &mut self.overlays[oid];
+                     o.config.active_state = Some(state);
+                     o.config.reset(app, false);
+-- 
+2.56.1
+

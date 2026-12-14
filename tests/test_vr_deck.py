@@ -175,7 +175,7 @@ def test_config_roundtrip_and_i18n_parity(tmp_path):
 def test_bundled_patches_preflight_and_compact_script(tmp_path):
     wayvr_patches = get_bundled_wayvr_patches()
     wivrn_patches = get_bundled_wivrn_patches()
-    assert len(wayvr_patches) == 5
+    assert len(wayvr_patches) == 8
     assert len(wivrn_patches) == 2
 
     results = run_preflight_checks(AppConfig())
@@ -444,7 +444,7 @@ def test_autostart_roundtrip(tmp_path, monkeypatch):
 
 def test_diagnostics_report_smoke():
     report = build_diagnostics_report(AppConfig(), run_preflight_checks(AppConfig()))
-    assert "VR Deck 0.4.0" in report
+    assert "VR Deck 1.0.0" in report
     assert "Environment checks:" in report
     assert "wivrn:" in report
 
@@ -631,6 +631,48 @@ def test_audio_standby_guard_restores_pc_audio(monkeypatch):
     assert "source -> alsa_input.usb" in res
     assert state["sink"] == "alsa_output.usb"
     assert state["source"] == "alsa_input.usb"
+
+
+def test_audio_standby_guard_switches_to_wivrn_on_connect(monkeypatch):
+    from vr_deck.vr_session import AudioStandbyGuard
+
+    guard = AudioStandbyGuard()
+    state = {
+        "sink": "alsa_output.usb",
+        "source": "alsa_input.usb",
+        "sinks": "563\twivrn.sink\tPipeWire\ts16le 2ch 48000Hz\tIDLE\n769\talsa_output.usb\tPipeWire\ts24le 2ch 48000Hz\tRUNNING\n",
+        "sources": "562\twivrn.source\tPipeWire\ts16le 1ch 48000Hz\tIDLE\n770\talsa_input.usb\tPipeWire\ts24le 1ch 48000Hz\tRUNNING\n",
+    }
+
+    def fake_pactl(*args):
+        if args == ("get-default-sink",):
+            return state["sink"]
+        if args == ("get-default-source",):
+            return state["source"]
+        if args == ("list", "short", "sinks"):
+            return state["sinks"]
+        if args == ("list", "short", "sources"):
+            return state["sources"]
+        if args[0] == "set-default-sink":
+            state["sink"] = args[1]
+        if args[0] == "set-default-source":
+            state["source"] = args[1]
+        return ""
+
+    monkeypatch.setattr(AudioStandbyGuard, "_pactl_out", staticmethod(fake_pactl))
+    monkeypatch.setattr("vr_deck.vr_session.shutil.which", lambda c: "/usr/bin/pactl" if c == "pactl" else None)
+
+    res = guard.tick(wivrn_active=True)
+    assert "sink -> wivrn.sink" in res
+    assert "source -> wivrn.source" in res
+    assert state["sink"] == "wivrn.sink"
+    assert state["source"] == "wivrn.source"
+    # Subsequent polls do not re-switch if already handled
+    assert guard.tick(wivrn_active=True) == []
+    # Disconnect restores saved PC audio
+    res2 = guard.tick(wivrn_active=False)
+    assert "sink -> alsa_output.usb" in res2
+    assert "source -> alsa_input.usb" in res2
 
 
 def test_osc_bluez_inprogress_auto_recovery(monkeypatch):

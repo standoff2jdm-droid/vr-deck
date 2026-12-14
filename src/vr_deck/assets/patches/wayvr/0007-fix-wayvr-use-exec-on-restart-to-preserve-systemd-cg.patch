@@ -1,0 +1,33 @@
+From 417830acd2e259eb894d2e613f2634bcc55749a8 Mon Sep 17 00:00:00 2001
+From: xzen <standoff2jdm@gmail.com>
+Date: Tue, 15 Dec 2026 02:37:37 +0700
+Subject: [PATCH] fix(wayvr): use exec() on restart to preserve systemd cgroup
+ PID
+
+---
+ wayvr/src/main.rs | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/wayvr/src/main.rs b/wayvr/src/main.rs
+index 6014bc3..c371d99 100644
+--- a/wayvr/src/main.rs
++++ b/wayvr/src/main.rs
+@@ -206,6 +206,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+     if RESTART.load(Ordering::Relaxed) {
+         log::warn!("Restarting...");
+         let exe = std::env::current_exe()?;
++        #[cfg(unix)]
++        {
++            use std::os::unix::process::CommandExt;
++            let err = Command::new(&exe)
++                .args(restart_args(&args, used_backend))
++                .exec();
++            log::error!("Failed to exec restart: {err}");
++        }
++        #[cfg(not(unix))]
+         let _ = Command::new(exe)
+             .args(restart_args(&args, used_backend))
+             .spawn();
+-- 
+2.56.1
+

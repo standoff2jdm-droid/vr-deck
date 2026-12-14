@@ -90,6 +90,7 @@ _WAYVR_BUILD_DEPS: tuple[tuple[str, str, str, str], ...] = (
     ("pc", "xext", "libxext", "libxext-dev"),
     ("pc", "wayland-client", "wayland", "libwayland-dev"),
     ("pc", "egl", "libglvnd", "libegl-dev"),
+    ("tool", "xwayland-satellite", "xwayland-satellite", "xwayland-satellite"),
 )
 
 _VRCX0_BUILD_DEPS: tuple[tuple[str, str, str, str], ...] = (
