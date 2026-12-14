@@ -16,6 +16,7 @@ from .config import AppConfig, WIVRN_CONFIG_FILE, WIVRN_SESSION_SCRIPT, xdg_stat
 from .preflight import detect_gpu_vendor, resolve_bin, resolve_wayvr_bin
 
 _GUI_LOCK_FD: Optional[int] = None
+_BLE_LOCK_FD: Optional[int] = None
 
 
 def state_dir() -> Path:
@@ -443,10 +444,64 @@ def stop_wayvr_overlay() -> tuple[bool, str]:
     return True, "Stopped wayvr-overlay.service"
 
 
+def ble_lock_path() -> Path:
+    return state_dir() / "vr-deck-ble.lock"
+
+
+def try_acquire_ble_lock() -> bool:
+    """Acquire an exclusive non-blocking lock for BLE HR polling across processes."""
+    global _BLE_LOCK_FD
+    if _BLE_LOCK_FD is not None:
+        return True
+    fd = os.open(str(ble_lock_path()), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return False
+    os.ftruncate(fd, 0)
+    os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+    _BLE_LOCK_FD = fd
+    return True
+
+
+def release_ble_lock() -> None:
+    """Release the cross-process BLE HR lock."""
+    global _BLE_LOCK_FD
+    if _BLE_LOCK_FD is not None:
+        try:
+            fcntl.flock(_BLE_LOCK_FD, fcntl.LOCK_UN)
+            os.close(_BLE_LOCK_FD)
+        except OSError:
+            pass
+        _BLE_LOCK_FD = None
+
+
 def stop_external_osc_units() -> None:
     for unit in ("vr-deck-osc.service", "hr-osc-bridge.service"):
         if _systemd_user_active(unit):
             _systemd_reset_stop(unit)
+    # Also stop any stray headless --osc-only / vr-deck-osc processes not managed by systemd
+    my_pid = os.getpid()
+    try:
+        out = subprocess.run(
+            ["pgrep", "-f", r"vr-deck.*--osc-only|vr-deck-osc"],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout
+        for line in out.splitlines():
+            try:
+                pid = int(line.strip())
+            except ValueError:
+                continue
+            if pid > 0 and pid != my_pid:
+                try:
+                    os.kill(pid, 15)
+                except OSError:
+                    pass
+    except OSError:
+        pass
 
 
 def start_external_osc_unit(vr_deck_exe: Optional[str] = None) -> tuple[bool, str]:

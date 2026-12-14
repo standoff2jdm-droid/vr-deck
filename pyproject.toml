@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vr-deck"
-version = "0.3.0"
+version = "0.4.0"
 description = "Linux VR Control Deck for WiVRn, patched WayVR, Mi Band 7 BLE heart rate, PC/HMD OSC telemetry, and live logs."
 readme = "README.md"
 license = "MIT"

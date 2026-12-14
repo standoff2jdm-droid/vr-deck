@@ -444,7 +444,7 @@ def test_autostart_roundtrip(tmp_path, monkeypatch):
 
 def test_diagnostics_report_smoke():
     report = build_diagnostics_report(AppConfig(), run_preflight_checks(AppConfig()))
-    assert "VR Deck 0.3.0" in report
+    assert "VR Deck 0.4.0" in report
     assert "Environment checks:" in report
     assert "wivrn:" in report
 

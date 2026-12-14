@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlparse
 from .config import AppConfig
 from miband7_ble_hr import GenericBLEHRMonitor, MiBand7BLEMonitor, parse_auth_key
 from .telemetry import SystemTelemetry, TelemetryCollector, format_vrchat_chatbox
+from .vr_session import release_ble_lock, try_acquire_ble_lock
 
 
 def _pad(b: bytes) -> bytes:
@@ -76,6 +77,7 @@ class OscBridgeEngine:
         self._stop_ev = threading.Event()
         self._inprogress_hits = 0
         self._last_bt_reset = 0.0
+        self._owns_ble_lock = False
         self._main_thread: Optional[threading.Thread] = None
         self._http_srv: Optional[_ReuseHTTPServer] = None
         self._hr_state = {"bpm": 0, "ts": 0.0, "status": ""}
@@ -285,9 +287,16 @@ class OscBridgeEngine:
         if not was_active:
             self._log(f"[{source}] live HR active: {bpm} BPM")
 
+    def _stop_bluez_scan(self) -> None:
+        self._log("[ble] BlueZ busy (InProgress) — stopping active scan...")
+        try:
+            subprocess.run(["bluetoothctl", "scan", "off"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=False)
+        except Exception:
+            pass
+
     def _recover_bluez_adapter(self) -> None:
         now = time.monotonic()
-        if (now - self._last_bt_reset) < 30.0:
+        if (now - self._last_bt_reset) < 60.0:
             return
         self._last_bt_reset = now
         self._log("[ble] BlueZ stuck (InProgress) — resetting adapter...")
@@ -306,7 +315,9 @@ class OscBridgeEngine:
         elif "inprogress" in low or "in progress" in low:
             clean = "Bluetooth busy, resetting..."
             self._inprogress_hits += 1
-            if self._inprogress_hits >= 2:
+            if self._inprogress_hits == 1:
+                threading.Thread(target=self._stop_bluez_scan, daemon=True).start()
+            elif self._inprogress_hits >= 2:
                 self._inprogress_hits = 0
                 threading.Thread(target=self._recover_bluez_adapter, daemon=True).start()
         else:
@@ -323,6 +334,10 @@ class OscBridgeEngine:
         except Exception as exc:
             self._log(f"[miband7] auth key error: {exc}")
             return
+        if not try_acquire_ble_lock():
+            self._log("[miband7] another vr-deck instance already holds BLE lock; skipping duplicate BLE polling")
+            return
+        self._owns_ble_lock = True
 
         resolved_mac = mac.strip().upper() or None
         monitor = MiBand7BLEMonitor(
@@ -342,6 +357,10 @@ class OscBridgeEngine:
         self._log(f"[miband7] direct BLE mode (mac={resolved_mac or 'auto'})")
 
     def _start_ble_hr_source(self, mac: str) -> None:
+        if not try_acquire_ble_lock():
+            self._log("[ble-hr] another vr-deck instance already holds BLE lock; skipping duplicate BLE polling")
+            return
+        self._owns_ble_lock = True
         resolved_mac = mac.strip().upper() or None
         monitor = GenericBLEHRMonitor(
             resolved_mac,
@@ -493,5 +512,8 @@ class OscBridgeEngine:
                 sock.close()
             except Exception:
                 pass
+            if self._owns_ble_lock:
+                release_ble_lock()
+                self._owns_ble_lock = False
             with self._lock:
                 self._running = False
