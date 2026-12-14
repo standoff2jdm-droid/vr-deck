@@ -624,6 +624,91 @@ def run_wivrn_session_hook(cfg: AppConfig, vr_deck_exe: Optional[str] = None) ->
     return 0
 
 
+class AudioStandbyGuard:
+    """Restore PC default sink/source when WiVRn headset audio is suspended or disconnected."""
+
+    def __init__(self) -> None:
+        self._saved_sink: Optional[str] = None
+        self._saved_source: Optional[str] = None
+        self._suspend_streak: int = 0
+
+    @staticmethod
+    def _pactl_out(*args: str) -> str:
+        if not shutil.which("pactl"):
+            return ""
+        try:
+            p = subprocess.run(["pactl", *args], capture_output=True, text=True, timeout=2, check=False)
+            return (p.stdout or "").strip() if p.returncode == 0 else ""
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _parse_short(text: str) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for line in text.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 5:
+                out[parts[1].strip()] = parts[4].strip().upper()
+        return out
+
+    @staticmethod
+    def _pick_pc_sink(sinks: dict[str, str]) -> Optional[str]:
+        for name in sinks:
+            if name != "wivrn.sink" and "alsa_output" in name:
+                return name
+        return next((n for n in sinks if n != "wivrn.sink"), None)
+
+    @staticmethod
+    def _pick_pc_source(sources: dict[str, str]) -> Optional[str]:
+        for name in sources:
+            if name != "wivrn.source" and not name.endswith(".monitor") and "alsa_input" in name:
+                return name
+        return next((n for n in sources if n != "wivrn.source" and not n.endswith(".monitor")), None)
+
+    def tick(self, wivrn_active: bool) -> list[str]:
+        """Check PipeWire defaults; remember PC devices and restore them during WiVRn standby."""
+        if not shutil.which("pactl"):
+            return []
+        cur_sink = self._pactl_out("get-default-sink")
+        cur_source = self._pactl_out("get-default-source")
+        if cur_sink and cur_sink != "wivrn.sink":
+            self._saved_sink = cur_sink
+        if cur_source and cur_source != "wivrn.source" and not cur_source.endswith(".monitor"):
+            self._saved_source = cur_source
+
+        if cur_sink != "wivrn.sink" and cur_source != "wivrn.source":
+            self._suspend_streak = 0
+            return []
+
+        sinks = self._parse_short(self._pactl_out("list", "short", "sinks"))
+        sources = self._parse_short(self._pactl_out("list", "short", "sources"))
+
+        wivrn_sink_idle = sinks.get("wivrn.sink", "MISSING") in ("SUSPENDED", "MISSING")
+        wivrn_src_idle = sources.get("wivrn.source", "MISSING") in ("SUSPENDED", "MISSING")
+
+        if wivrn_active and not (wivrn_sink_idle and wivrn_src_idle):
+            self._suspend_streak = 0
+            return []
+
+        if wivrn_active:
+            self._suspend_streak += 1
+            if self._suspend_streak < 2:
+                return []
+
+        restored: list[str] = []
+        if cur_sink == "wivrn.sink" and wivrn_sink_idle:
+            target_sink = self._saved_sink if (self._saved_sink and self._saved_sink in sinks) else self._pick_pc_sink(sinks)
+            if target_sink:
+                self._pactl_out("set-default-sink", target_sink)
+                restored.append(f"sink -> {target_sink}")
+        if cur_source == "wivrn.source" and wivrn_src_idle:
+            target_src = self._saved_source if (self._saved_source and self._saved_source in sources) else self._pick_pc_source(sources)
+            if target_src:
+                self._pactl_out("set-default-source", target_src)
+                restored.append(f"source -> {target_src}")
+        return restored
+
+
 class IncrementalFileTailer:
     """Non-blocking incremental tailer for rotating/truncated log files."""
 

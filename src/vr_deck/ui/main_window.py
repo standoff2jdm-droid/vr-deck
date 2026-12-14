@@ -29,6 +29,7 @@ from ..config import AppConfig, load_config, save_config, xdg_config_home
 from ..i18n import detect_language, tr
 from ..osc_service import BridgeSnapshot, OscBridgeEngine
 from ..vr_session import (
+    AudioStandbyGuard,
     VrStatus,
     gui_log_path,
     gui_pid_path,
@@ -74,6 +75,7 @@ class _StatusPoller(QThread):
         self._wake = threading.Event()
         self._stop = False
         self._last: VrStatus | None = None
+        self._audio_guard = AudioStandbyGuard()
 
     def trigger_now(self) -> None:
         self._wake.set()
@@ -89,6 +91,7 @@ class _StatusPoller(QThread):
                 if st != self._last:
                     self._last = st
                     self.status_ready.emit(st)
+                self._audio_guard.tick(st.wivrn_server_active)
             except Exception:
                 pass
             interval = 2.5 if self._is_visible() else 6.0

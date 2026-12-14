@@ -592,3 +592,42 @@ def test_vrcx0_aur_helper_and_repo_check(monkeypatch):
     ok2, msg2 = fb.install_vrcx0("aur", cfg, lambda _m: None)
     assert ok2 is False
     assert "aur" in msg2.lower() or "yay" in msg2.lower()
+
+
+def test_audio_standby_guard_restores_pc_audio(monkeypatch):
+    from vr_deck.vr_session import AudioStandbyGuard
+
+    guard = AudioStandbyGuard()
+    calls = []
+    state = {
+        "sink": "wivrn.sink",
+        "source": "wivrn.source",
+        "sinks": "563\twivrn.sink\tPipeWire\ts16le 2ch 48000Hz\tSUSPENDED\n769\talsa_output.usb\tPipeWire\ts24le 2ch 48000Hz\tRUNNING\n",
+        "sources": "562\twivrn.source\tPipeWire\ts16le 1ch 48000Hz\tSUSPENDED\n770\talsa_input.usb\tPipeWire\ts24le 1ch 48000Hz\tRUNNING\n",
+    }
+
+    def fake_pactl(*args):
+        calls.append(args)
+        if args == ("get-default-sink",):
+            return state["sink"]
+        if args == ("get-default-source",):
+            return state["source"]
+        if args == ("list", "short", "sinks"):
+            return state["sinks"]
+        if args == ("list", "short", "sources"):
+            return state["sources"]
+        if args[0] == "set-default-sink":
+            state["sink"] = args[1]
+        if args[0] == "set-default-source":
+            state["source"] = args[1]
+        return ""
+
+    monkeypatch.setattr(AudioStandbyGuard, "_pactl_out", staticmethod(fake_pactl))
+    monkeypatch.setattr("vr_deck.vr_session.shutil.which", lambda c: "/usr/bin/pactl" if c == "pactl" else None)
+
+    assert guard.tick(wivrn_active=True) == []  # 1st poll: debounce
+    res = guard.tick(wivrn_active=True)      # 2nd poll: suspended -> restore
+    assert "sink -> alsa_output.usb" in res
+    assert "source -> alsa_input.usb" in res
+    assert state["sink"] == "alsa_output.usb"
+    assert state["source"] == "alsa_input.usb"
