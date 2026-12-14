@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from .config import AppConfig, WIVRN_CONFIG_FILE, WIVRN_SESSION_SCRIPT, xdg_state_home
+from .config import AppConfig, WAYVR_CONFIG_DIR, WIVRN_CONFIG_FILE, WIVRN_SESSION_SCRIPT, xdg_state_home
 from .preflight import detect_gpu_vendor, resolve_bin, resolve_wayvr_bin
 
 _GUI_LOCK_FD: Optional[int] = None
@@ -232,7 +232,13 @@ def write_compact_wivrn_session_sh(cfg: AppConfig, script_path: Path = WIVRN_SES
     WIVRN_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
     gpu_vendor = detect_gpu_vendor()
     default_encoder = "vaapi" if gpu_vendor == "amd" else "nvenc"
-    data: dict[str, object] = {"encoder": default_encoder, "debug-gui": False}
+    data: dict[str, object] = {
+        "encoder": default_encoder,
+        "debug-gui": False,
+        "hid-forwarding": False,
+        "lh-stick-deadzone": 0.0,
+        "use-steamvr-lh": False,
+    }
     if WIVRN_CONFIG_FILE.is_file():
         try:
             loaded = json.loads(WIVRN_CONFIG_FILE.read_text(encoding="utf-8"))
@@ -402,11 +408,34 @@ def _ensure_screencast_portal() -> None:
         pass
 
 
+def ensure_wayvr_default_settings(cfg: AppConfig) -> None:
+    """Seed ~/.config/wayvr/conf.d/zz-saved-config.json5 from bundled defaults if missing."""
+    conf_dir = WAYVR_CONFIG_DIR / "conf.d"
+    target = conf_dir / "zz-saved-config.json5"
+    if target.exists():
+        return
+    asset = Path(__file__).resolve().parent / "assets" / "wayvr-default-config.json5"
+    if not asset.is_file():
+        return
+    try:
+        conf_dir.mkdir(parents=True, exist_ok=True)
+        raw = asset.read_text(encoding="utf-8")
+        lang = (cfg.language or "auto").strip().lower()
+        if lang == "auto":
+            lang = "ru" if os.environ.get("LANG", "").lower().startswith("ru") else "en"
+        if lang != "ru":
+            raw = raw.replace('"language": "Russian"', '"language": "English"')
+        target.write_text(raw, encoding="utf-8")
+    except OSError:
+        pass
+
+
 def start_wayvr_overlay(cfg: AppConfig) -> tuple[bool, str]:
     wayvr_bin = resolve_wayvr_bin(cfg)
     if wayvr_bin is None:
         return False, "WayVR binary not found. Run setup in Getting Started."
 
+    ensure_wayvr_default_settings(cfg)
     _ensure_screencast_portal()
     log_file = wayvr_log_path()
     _systemd_reset_stop("wayvr-overlay.service")
