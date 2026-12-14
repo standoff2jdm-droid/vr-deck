@@ -277,7 +277,11 @@ class VrSessionTab(QWidget):
 
     def _save_wayvr_tweaks(self, on_restart_wayvr: Callable[[], None]) -> None:
         p = self._wayvr_saved_cfg_path()
-        p.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            self._on_log(f"[wayvr-cfg] mkdir error {p}: {exc}")
+            return
         data: dict[str, object] = {}
         if p.is_file():
             try:
@@ -293,10 +297,14 @@ class VrSessionTab(QWidget):
             data["timezones"] = tz
         if kbd:
             data["keyboard_layouts"] = kbd
-        tmp = p.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        os.chmod(tmp, 0o644)
-        tmp.replace(p)
+        try:
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            os.chmod(tmp, 0o644)
+            tmp.replace(p)
+        except OSError as exc:
+            self._on_log(f"[wayvr-cfg] write error {p}: {exc}")
+            return
         self._on_log(f"[wayvr-cfg] updated timezones={tz}, keyboard_layouts={kbd}")
         if self._last_status.wayvr_active:
             on_restart_wayvr()

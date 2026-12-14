@@ -145,40 +145,80 @@ def render_compact_wivrn_session_sh(cfg: AppConfig) -> str:
     ]
     if cfg.auto_start_wayvr:
         lines.append(
-            f'u wayvr-overlay.service; : >"$D/wayvr.log"; B={_sh_path_expr(cfg.wayvr_bin)}; [ -x "$B" ] || B=$(command -v wayvr); '
+            f'u wayvr-overlay.service; : >"$D/wayvr.log"; B={_sh_path_expr(cfg.wayvr_bin)}; [ -x "$B" ] || B=$(command -v wayvr || true); '
+            '[ -n "$B" ] && [ -x "$B" ] && '
             'systemd-run --user --unit=wayvr-overlay --collect -E PATH="$HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/bin" '
             '"$B" -l "$D/wayvr.log" --openxr --replace --wait'
         )
     if cfg.companion_cmd.strip():
-        lines.append(
-            f'C={_sh_path_expr(cfg.companion_cmd)}; [ -x "$C" ] && ! pgrep -f "$(basename "$C")" >/dev/null 2>&1 && nohup "$C" >/dev/null 2>&1 &'
-        )
+        try:
+            c_parts = shlex.split(cfg.companion_cmd.strip())
+        except ValueError:
+            c_parts = [cfg.companion_cmd.strip()]
+        if c_parts:
+            c_bin = c_parts[0]
+            c_args = " ".join(shlex.quote(a) for a in c_parts[1:])
+            c_args_sfx = f" {c_args}" if c_args else ""
+            if "/" in c_bin or c_bin.startswith("~"):
+                c_expr = _sh_path_expr(c_bin)
+                c_check = f'[ -x "$C" ]'
+            else:
+                c_expr = shlex.quote(c_bin)
+                c_check = f'command -v "$C" >/dev/null 2>&1'
+            c_match = shlex.quote(Path(c_bin).name if c_bin != "flatpak" or len(c_parts) < 3 else c_parts[2])
+            lines.append(
+                f'C={c_expr}; {c_check} && ! pgrep -f {c_match} >/dev/null 2>&1 && nohup "$C"{c_args_sfx} >/dev/null 2>&1 &'
+            )
     if cfg.auto_start_slimevr and cfg.slimevr_cmd.strip():
         scmd = cfg.slimevr_cmd.strip()
         if scmd.startswith("flatpak "):
             lines.append(f'! pgrep -f "dev\\.slimevr\\.SlimeVR" >/dev/null 2>&1 && nohup {scmd} >/dev/null 2>&1 &')
         else:
-            lines.append(
-                f'S={_sh_path_expr(scmd)}; [ -x "$S" ] && ! pgrep -f "slimevr" >/dev/null 2>&1 && nohup "$S" >/dev/null 2>&1 &'
-            )
+            try:
+                s_parts = shlex.split(scmd)
+            except ValueError:
+                s_parts = [scmd]
+            if s_parts:
+                s_bin = s_parts[0]
+                s_args = " ".join(shlex.quote(a) for a in s_parts[1:])
+                s_args_sfx = f" {s_args}" if s_args else ""
+                if "/" in s_bin or s_bin.startswith("~"):
+                    s_expr = _sh_path_expr(s_bin)
+                    s_check = '[ -x "$S" ]'
+                else:
+                    s_expr = shlex.quote(s_bin)
+                    s_check = 'command -v "$S" >/dev/null 2>&1'
+                lines.append(
+                    f'S={s_expr}; {s_check} && ! pgrep -f "slimevr" >/dev/null 2>&1 && nohup "$S"{s_args_sfx} >/dev/null 2>&1 &'
+                )
     if cfg.auto_start_osc:
         lines.append(
-            'if command -v vr-deck >/dev/null 2>&1; then u vr-deck-osc.service; u hr-osc-bridge.service; : >"$D/vr-deck-osc.log"; '
+            'VD=$(command -v vr-deck || echo "$HOME/.local/bin/vr-deck"); '
+            'if [ -x "$VD" ]; then u vr-deck-osc.service; u hr-osc-bridge.service; : >"$D/vr-deck-osc.log"; '
             'systemd-run --user --unit=vr-deck-osc --collect -p StandardOutput=append:"$D/vr-deck-osc.log" '
-            '-p StandardError=append:"$D/vr-deck-osc.log" vr-deck --osc-only; fi'
+            '-p StandardError=append:"$D/vr-deck-osc.log" "$VD" --osc-only; fi'
         )
     if cfg.auto_launch_game:
-        lines.append(f"exec {cfg.steam_launch_cmd.strip() or 'steam steam://launch/438100/VR'}")
+        raw_game = cfg.steam_launch_cmd.strip() or "steam steam://launch/438100/VR"
+        try:
+            g_parts = shlex.split(raw_game)
+            game_exec = " ".join(shlex.quote(p) for p in g_parts)
+        except ValueError:
+            game_exec = raw_game
+        lines.append(f"exec {game_exec}")
     return "\n".join(lines) + "\n"
 
 
 def write_compact_wivrn_session_sh(cfg: AppConfig, script_path: Path = WIVRN_SESSION_SCRIPT) -> tuple[bool, str]:
     """Write compact wivrn-session.sh and wire ~/.config/wivrn/config.json to launch it."""
-    script_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_sh = script_path.with_suffix(".tmp")
-    tmp_sh.write_text(render_compact_wivrn_session_sh(cfg), encoding="utf-8")
-    os.chmod(tmp_sh, 0o755)
-    tmp_sh.replace(script_path)
+    try:
+        script_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_sh = script_path.with_suffix(".tmp")
+        tmp_sh.write_text(render_compact_wivrn_session_sh(cfg), encoding="utf-8")
+        os.chmod(tmp_sh, 0o755)
+        tmp_sh.replace(script_path)
+    except OSError as exc:
+        return False, f"Cannot write {script_path}: {exc}"
 
     WIVRN_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
     gpu_vendor = detect_gpu_vendor()
@@ -196,9 +236,12 @@ def write_compact_wivrn_session_sh(cfg: AppConfig, script_path: Path = WIVRN_SES
             return False, f"Invalid {WIVRN_CONFIG_FILE}: {exc}"
 
     data["application"] = [str(script_path)]
-    tmp_cfg = WIVRN_CONFIG_FILE.with_suffix(".tmp")
-    tmp_cfg.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    tmp_cfg.replace(WIVRN_CONFIG_FILE)
+    try:
+        tmp_cfg = WIVRN_CONFIG_FILE.with_suffix(".tmp")
+        tmp_cfg.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        tmp_cfg.replace(WIVRN_CONFIG_FILE)
+    except OSError as exc:
+        return False, f"Cannot write {WIVRN_CONFIG_FILE}: {exc}"
     return True, f"Updated compact {script_path} and wired {WIVRN_CONFIG_FILE}"
 
 
@@ -411,8 +454,9 @@ def launch_companion(cfg: AppConfig) -> tuple[bool, str]:
         return False, f"Executable '{parts[0]}' not found"
     parts[0] = os.path.expanduser(parts[0])
     exe_name = Path(parts[0]).name
-    if _pgrep_exact(exe_name, full=True):
-        return True, f"{exe_name} is already running"
+    pgrep_target = parts[2] if (exe_name == "flatpak" and len(parts) >= 3 and parts[1] == "run") else exe_name
+    if _pgrep_exact(pgrep_target, full=True):
+        return True, f"{pgrep_target} is already running"
     try:
         subprocess.Popen(parts, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError as exc:
@@ -478,8 +522,15 @@ def run_wivrn_session_hook(cfg: AppConfig, vr_deck_exe: Optional[str] = None) ->
         print(f"[session-hook] osc: {ok} - {msg}", flush=True)
     if cfg.auto_launch_game:
         cmd_str = cfg.steam_launch_cmd.strip() or "steam steam://launch/438100/VR"
-        parts = shlex.split(cmd_str)
-        os.execvp(parts[0], parts)
+        try:
+            parts = shlex.split(cmd_str)
+            if not parts:
+                return 1
+            parts[0] = os.path.expanduser(parts[0])
+            os.execvp(parts[0], parts)
+        except (ValueError, OSError) as exc:
+            print(f"[session-hook] game launch failed: {exc}", flush=True)
+            return 1
     return 0
 
 

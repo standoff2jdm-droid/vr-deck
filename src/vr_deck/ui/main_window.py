@@ -52,7 +52,7 @@ from .tabs_getting_started import GettingStartedTab
 from .tabs_logs import LogsTab
 from .tabs_osc import OscTelemetryTab
 from .tabs_vr_session import VrSessionTab
-from .theme import DARK_STYLESHEET
+from .theme import apply_system_theme
 from .widgets import StatusPill
 
 
@@ -207,7 +207,7 @@ class MainWindow(QMainWindow):
         top_bar = QHBoxLayout()
         top_bar.setSpacing(8)
         self.lbl_brand = QLabel("VR Deck")
-        self.lbl_brand.setStyleSheet("font-size: 18px; font-weight: 800; color: #38bdf8;")
+        self.lbl_brand.setObjectName("BrandTitle")
         self.lbl_sub = QLabel()
         self.lbl_sub.setObjectName("Muted")
         top_bar.addWidget(self.lbl_brand)
@@ -316,7 +316,7 @@ class MainWindow(QMainWindow):
         self.act_chat.setText(tr(lang, "tray.toggle_chat"))
         self.act_suite.setText(tr(lang, "tray.start_suite"))
         self.act_quit.setText(tr(lang, "tray.quit"))
-        self._on_snapshot(self._last_snap)
+        self._on_snapshot(self._last_snap, push_chart=False)
         self._on_status_ready(self.tab_session._last_status)
 
     def _get_cfg(self) -> AppConfig:
@@ -337,10 +337,10 @@ class MainWindow(QMainWindow):
             except OSError:
                 pass
 
-    def _on_snapshot(self, snap: BridgeSnapshot) -> None:
+    def _on_snapshot(self, snap: BridgeSnapshot, *, push_chart: bool = True) -> None:
         self._last_snap = snap
         lang = self._lang()
-        self.tab_osc.update_snapshot(snap)
+        self.tab_osc.update_snapshot(snap, push_chart=push_chart)
         self.hdr_osc.set_state("ok" if snap.running else "muted", tr(lang, "pill.osc_live" if snap.running else "pill.osc_off"))
         self.hdr_hr.set_state(
             "info" if snap.hr_connected and snap.bpm > 0 else "muted",
@@ -447,6 +447,7 @@ class MainWindow(QMainWindow):
             self._save_cfg,
             lambda msg: self._append_log("session", msg),
             self,
+            on_pause_osc=self._pause_osc_for_test,
         )
         self._wizard = dialog
         try:
@@ -454,6 +455,11 @@ class MainWindow(QMainWindow):
         finally:
             dialog.shutdown()
             self._wizard = None
+            cur_lang = detect_language(self._cfg.language)
+            self.cmb_lang.blockSignals(True)
+            self.cmb_lang.setCurrentIndex(0 if cur_lang == "ru" else 1)
+            self.cmb_lang.blockSignals(False)
+            self.tab_started.sync_from_config()
             self.tab_started.refresh_checks()
             self.tab_osc.sync_from_config()
             self._retranslate_all()
@@ -557,7 +563,12 @@ class MainWindow(QMainWindow):
         if self._ipc_server is not None:
             self._ipc_server.stop()
             self._ipc_server.wait(1500)
+        if self._wizard is not None:
+            self._wizard.shutdown()
+            self._wizard.close()
+            self._wizard = None
         self.tab_started.shutdown()
+        self.tab_osc.shutdown()
         if self._osc.is_running:
             self._osc.stop()
         self.tab_logs.shutdown()
@@ -581,7 +592,7 @@ def run_gui(minimized: bool = False, start_osc: bool = False) -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("VR Deck")
     app.setOrganizationName("vr-deck")
-    app.setStyleSheet(DARK_STYLESHEET)
+    apply_system_theme(app)
     app.setQuitOnLastWindowClosed(False)
 
     cfg = load_config()

@@ -165,21 +165,22 @@ def load_config(path: Path = CONFIG_FILE) -> AppConfig:
                 elif expected_type is float:
                     setattr(cfg, field_name, float(val))
                 else:
-                    setattr(cfg, field_name, str(val))
+                    setattr(cfg, field_name, "" if val is None else str(val))
             except (TypeError, ValueError):
                 pass
 
-    if not cfg.miband7_auth_key or not cfg.miband7_mac:
-        for cand in (_ble_mod.CONFIG_FILE, LEGACY_MIBAND7_FILE):
-            legacy = _read_json(cand)
-            if not cfg.miband7_mac and legacy.get("mac"):
-                cfg.miband7_mac = str(legacy["mac"]).strip().upper()
-            if not cfg.miband7_auth_key and legacy.get("auth_key"):
-                cfg.miband7_auth_key = normalize_hex_key(str(legacy["auth_key"]))
-            if cfg.miband7_auth_key and cfg.miband7_mac:
-                break
+    if not raw or "miband7_auth_key" not in raw or "miband7_mac" not in raw:
+        if not cfg.miband7_auth_key or not cfg.miband7_mac:
+            for cand in (_ble_mod.CONFIG_FILE, LEGACY_MIBAND7_FILE):
+                legacy = _read_json(cand)
+                if not cfg.miband7_mac and legacy.get("mac"):
+                    cfg.miband7_mac = str(legacy["mac"]).strip().upper()
+                if not cfg.miband7_auth_key and legacy.get("auth_key"):
+                    cfg.miband7_auth_key = normalize_hex_key(str(legacy["auth_key"]))
+                if cfg.miband7_auth_key and cfg.miband7_mac:
+                    break
 
-    if not cfg.pulsoid_token and LEGACY_PULSOID_FILE.is_file():
+    if (not raw or "pulsoid_token" not in raw) and not cfg.pulsoid_token and LEGACY_PULSOID_FILE.is_file():
         try:
             cfg.pulsoid_token = LEGACY_PULSOID_FILE.read_text(encoding="utf-8").strip()
         except OSError:
@@ -195,7 +196,7 @@ def load_config(path: Path = CONFIG_FILE) -> AppConfig:
                 cfg.vrcx_mode = "appimage"
                 break
 
-    if not cfg.slimevr_cmd:
+    if not cfg.slimevr_cmd and not raw:
         for candidate in (Path.home() / ".local" / "bin" / "slimevr", Path("/usr/bin/slimevr"), Path("/opt/slimevr/slimevr")):
             if candidate.is_file() and os.access(candidate, os.X_OK):
                 cfg.slimevr_cmd = str(candidate)

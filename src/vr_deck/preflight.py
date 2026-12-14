@@ -103,9 +103,18 @@ def _read_active_openxr_runtime() -> Optional[str]:
     for p in candidates:
         if p.exists():
             try:
-                return str(p.resolve())
+                resolved = str(p.resolve())
             except OSError:
-                return str(p)
+                resolved = str(p)
+            if "wivrn" in resolved.lower():
+                return resolved
+            try:
+                txt = p.read_text(encoding="utf-8", errors="ignore")
+                if "wivrn" in txt.lower():
+                    return f"{resolved} (wivrn)"
+            except OSError:
+                pass
+            return resolved
     return None
 
 
@@ -149,12 +158,16 @@ def _check_wayvr(cfg: AppConfig) -> CheckResult:
     except Exception as exc:
         out = f"version probe failed ({exc})"
     is_local_custom = str(wayvr_bin).startswith(str(Path.home() / ".local" / "bin"))
+    ok_mode = is_local_custom or cfg.wayvr_build_mode == "stock"
     return CheckResult(
         check_id="wayvr",
         title="WayVR Overlay",
-        status="ok" if is_local_custom else "warn",
+        status="ok" if ok_mode else "warn",
         summary=f"{out} ({wayvr_bin})",
-        detail="Patched WayVR installed in ~/.local/bin." if is_local_custom else "Stock WayVR found; select Patched build above for KDE keyboard sync & pose freeze.",
+        detail="Patched WayVR installed in ~/.local/bin." if is_local_custom else (
+            "Stock WayVR found." if cfg.wayvr_build_mode == "stock"
+            else "Stock WayVR found; select Patched build above for KDE keyboard sync & pose freeze."
+        ),
     )
 
 
@@ -208,12 +221,15 @@ def _check_rapl() -> CheckResult:
     cpu_vendor = detect_cpu_vendor()
     rapl = Path("/sys/class/powercap/intel-rapl:0/energy_uj")
     if not rapl.exists():
-        # Check AMD hwmon wattage sensors (zenpower / zenergy / amd_energy)
-        amd_pwr = any(
-            Path(p).exists()
-            for p in Path("/sys/class/hwmon").glob("hwmon*/name")
-            if p.read_text(encoding="utf-8", errors="ignore").strip() in ("zenpower", "zenergy", "amd_energy")
-        )
+        # Check AMD hwmon wattage sensors (zenpower / zenergy / amd_energy / fam15h_power)
+        amd_pwr = False
+        for p in Path("/sys/class/hwmon").glob("hwmon*/name"):
+            try:
+                if p.read_text(encoding="utf-8", errors="ignore").strip() in ("zenpower", "zenergy", "amd_energy", "fam15h_power"):
+                    amd_pwr = True
+                    break
+            except OSError:
+                continue
         if amd_pwr:
             return CheckResult(
                 check_id="rapl",
@@ -286,7 +302,14 @@ def _check_gpu_and_hmd(distro: str) -> CheckResult:
     monado_lib = next(
         (
             p
-            for p in ("/usr/lib/wivrn/libmonado_wivrn.so.25", "/usr/lib/wivrn/libmonado_wivrn.so")
+            for p in (
+                "/usr/lib/wivrn/libmonado_wivrn.so.25",
+                "/usr/lib/wivrn/libmonado_wivrn.so",
+                "/usr/lib64/wivrn/libmonado_wivrn.so.25",
+                "/usr/lib64/wivrn/libmonado_wivrn.so",
+                "/usr/local/lib/wivrn/libmonado_wivrn.so.25",
+                "/usr/local/lib/wivrn/libmonado_wivrn.so",
+            )
             if Path(p).exists()
         ),
         None,
@@ -346,7 +369,10 @@ def _check_steam_vr() -> CheckResult:
         except OSError:
             pass
     xrizer = (
-        any(p.exists() for p in (Path("/opt/xrizer"), Path("/usr/lib/xrizer"), Path.home() / ".local/share/xrizer"))
+        any(
+            (p / "bin" / "linux64" / "vrclient.so").is_file()
+            for p in (Path("/opt/xrizer"), Path("/usr/lib/xrizer"), Path.home() / ".local/share/xrizer")
+        )
         or "xrizer" in openvr_text
     )
     opencomp = (
@@ -386,7 +412,12 @@ def _check_slimevr(cfg: AppConfig) -> CheckResult:
             has_flatpak = False
     runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
     ipc_active = (runtime_dir / "SlimeVRRpc").exists() or (runtime_dir / "SlimeVRInput").exists()
-    installed = bool(found_bin or has_flatpak or cfg.slimevr_cmd.strip())
+    cfg_cmd = cfg.slimevr_cmd.strip()
+    cfg_cmd_ok = False
+    if cfg_cmd:
+        first = os.path.expanduser(cfg_cmd.split()[0])
+        cfg_cmd_ok = bool(shutil.which(first) or (Path(first).is_file() and os.access(first, os.X_OK)))
+    installed = bool(found_bin or has_flatpak or cfg_cmd_ok)
     return CheckResult(
         check_id="slimevr",
         title="SlimeVR FBT Server",
@@ -399,6 +430,48 @@ def _check_slimevr(cfg: AppConfig) -> CheckResult:
         ),
         detail="WiVRn includes SolarXR driver support and connects automatically via SlimeVR IPC sockets.",
     )
+
+
+def detect_installed_software(cfg: AppConfig) -> dict[str, str]:
+    """Auto-detect already installed VR software paths on the host."""
+    found: dict[str, str] = {}
+    if shutil.which("wivrn-server") and shutil.which("wivrn-dashboard"):
+        found["wivrn"] = shutil.which("wivrn-server") or "wivrn-server"
+    wayvr = resolve_wayvr_bin(cfg)
+    if wayvr is not None:
+        found["wayvr"] = str(wayvr)
+    for p in (Path("/opt/xrizer"), Path("/usr/lib/xrizer"), Path.home() / ".local/share/xrizer"):
+        if (p / "bin" / "linux64" / "vrclient.so").is_file():
+            found["xrizer"] = str(p)
+            break
+    for p in (Path("/usr/bin/vrcx-0"), Path.home() / ".local" / "bin" / "vrcx-0"):
+        if p.is_file() and os.access(p, os.X_OK):
+            found["vrcx0"] = str(p)
+            break
+    for p in (
+        Path.home() / ".local" / "bin" / "slimevr",
+        Path("/usr/bin/slimevr"),
+        Path("/usr/bin/slimevr-server"),
+        Path("/usr/bin/slimevr-bin"),
+        Path("/opt/slimevr/slimevr"),
+    ):
+        if p.is_file() and os.access(p, os.X_OK):
+            found["slimevr"] = str(p)
+            break
+    if "slimevr" not in found and shutil.which("flatpak"):
+        try:
+            proc = subprocess.run(
+                ["flatpak", "info", "dev.slimevr.SlimeVR"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+                check=False,
+            )
+            if proc.returncode == 0:
+                found["slimevr"] = "flatpak run dev.slimevr.SlimeVR"
+        except Exception:
+            pass
+    return found
 
 
 def _check_build_deps(cfg: AppConfig) -> CheckResult:

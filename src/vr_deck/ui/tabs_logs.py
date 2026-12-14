@@ -238,4 +238,7 @@ class LogsTab(QWidget):
         default_name = str(Path.home() / f"vr-deck-logs-{dt.datetime.now():%Y%m%d-%H%M%S}.log")
         path, _ = QFileDialog.getSaveFileName(self, "Save Diagnostic Logs", default_name, "Log Files (*.log *.txt)")
         if path:
-            Path(path).write_text("\n".join(line for _, line in self._entries) + "\n", encoding="utf-8")
+            try:
+                Path(path).write_text("\n".join(line for _, line in self._entries) + "\n", encoding="utf-8")
+            except OSError:
+                pass

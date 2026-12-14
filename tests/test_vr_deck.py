@@ -559,3 +559,19 @@ def test_set_vrchat_launch_options_in_vdf():
     updated3, changed3 = set_vrchat_launch_options_in_vdf(with_custom)
     assert changed3 is True
     assert '"LaunchOptions"\t\t"PRESSURE_VESSEL_IMPORT_OPENXR_1_RUNTIMES=1 %command% --no-vr"' in updated3
+
+
+def test_detect_installed_software_and_native_theme(monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from vr_deck.preflight import detect_installed_software
+    from vr_deck.ui.theme import build_native_stylesheet
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    qss = build_native_stylesheet(app)
+    assert "QMainWindow" in qss
+    assert "QTabBar::tab:selected" in qss
+
+    found = detect_installed_software(AppConfig())
+    assert isinstance(found, dict)
+    os.environ.pop("QT_QPA_PLATFORM", None)

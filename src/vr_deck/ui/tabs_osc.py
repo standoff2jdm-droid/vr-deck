@@ -27,6 +27,7 @@ from miband7_ble_hr import scan_ble_hr_devices
 from ..osc_service import BridgeSnapshot
 from ..preflight import detect_gpu_vendor
 from .rssi_window import RssiMonitorDialog
+from .theme import theme_tokens
 from .widgets import HeartRateChart, MetricCard
 
 
@@ -338,8 +339,9 @@ class OscTelemetryTab(QWidget):
     def _render_test_result(self, ok: bool, msg: str) -> None:
         lang = detect_language(self._get_config().language)
         prefix = tr(lang, "osc.test_ok" if ok else "osc.test_fail")
+        t = theme_tokens()
         self.lbl_test_osc.setText(f"{prefix} — {msg}")
-        self.lbl_test_osc.setStyleSheet("color: #34d399;" if ok else "color: #fb7185;")
+        self.lbl_test_osc.setStyleSheet(f"color: {t['ok_fg'] if ok else t['err_fg']};")
 
     def _open_rssi_dialog(self) -> None:
         lang = detect_language(self._get_config().language)
@@ -379,7 +381,11 @@ class OscTelemetryTab(QWidget):
         if addr:
             self.ed_mac.setText(str(addr))
 
-    def update_snapshot(self, snap: BridgeSnapshot) -> None:
+    def shutdown(self) -> None:
+        if self._scan_thread is not None and self._scan_thread.isRunning():
+            self._scan_thread.wait(7000)
+
+    def update_snapshot(self, snap: BridgeSnapshot, *, push_chart: bool = True) -> None:
         self._last_snap = snap
         lang = detect_language(self._get_config().language)
         toggle_state = (snap.running, lang)
@@ -406,7 +412,7 @@ class OscTelemetryTab(QWidget):
             f"{snap.bpm} BPM" if snap.hr_connected and snap.bpm > 0 else "--",
             hr_sub,
         )
-        if snap.running:
+        if snap.running and push_chart:
             self.chart.push(snap.bpm if snap.hr_connected else 0)
 
         st = snap.telemetry

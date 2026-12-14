@@ -28,7 +28,12 @@ def parse_host_port(raw: str, default_port: int = 9000) -> tuple[str, int]:
             raise ValueError("invalid bracketed IPv6 address")
         if rest and not rest.startswith(":"):
             raise ValueError("invalid port separator")
-        port = int(rest[1:]) if rest[1:] else default_port
+        if rest:
+            if not rest[1:]:
+                raise ValueError("empty port")
+            port = int(rest[1:])
+        else:
+            port = default_port
     elif value.count(":") == 1:
         host, port_text = value.rsplit(":", 1)
         port = int(port_text)
@@ -55,12 +60,15 @@ def _run_osc_headless(args: argparse.Namespace) -> int:
     if args.port:
         cfg.http_port = args.port
     if args.mac:
-        if cfg.hr_source == "ble_hr":
-            cfg.ble_hr_mac = args.mac.strip().upper()
-        else:
+        if getattr(args, "save_miband7", False) or cfg.hr_source != "ble_hr":
             cfg.miband7_mac = args.mac.strip().upper()
+        else:
+            cfg.ble_hr_mac = args.mac.strip().upper()
     if args.auth_key:
-        cfg.miband7_auth_key = parse_auth_key(args.auth_key).hex()
+        try:
+            cfg.miband7_auth_key = parse_auth_key(args.auth_key).hex()
+        except ValueError as exc:
+            raise SystemExit(f"Invalid --auth-key: {exc}") from exc
     if args.timeout:
         cfg.hr_timeout_sec = args.timeout
     if args.no_chatbox:
@@ -70,10 +78,10 @@ def _run_osc_headless(args: argparse.Namespace) -> int:
     if args.no_stats:
         cfg.enable_stats = False
 
-    if args.port is not None and not 1 <= args.port <= 65535:
-        raise SystemExit("--port must be between 1 and 65535")
-    if args.timeout is not None and args.timeout <= 0:
-        raise SystemExit("--timeout must be positive")
+    if args.port is not None and not 1024 <= args.port <= 65535:
+        raise SystemExit("--port must be between 1024 and 65535")
+    if args.timeout is not None and not 3.0 <= args.timeout <= 120.0:
+        raise SystemExit("--timeout must be between 3 and 120 seconds")
     sanitize_config(cfg)
 
     if getattr(args, "scan", False):

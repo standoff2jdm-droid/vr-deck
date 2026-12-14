@@ -27,7 +27,8 @@ from PySide6.QtWidgets import (
 from ..config import AppConfig, normalize_hex_key
 from ..fork_builder import build_deps_supported, find_missing_build_deps, is_immutable_distro
 from ..i18n import detect_language, tr
-from ..preflight import detect_distro_id, detect_gpu_vendor, resolve_wayvr_bin
+from ..preflight import detect_distro_id, detect_gpu_vendor, detect_installed_software, resolve_wayvr_bin
+from .theme import theme_tokens
 from .workers import BleScanThread, DepsWorker, HrTestThread, SetupWorker, plan_components
 
 PAGES = 4
@@ -52,21 +53,22 @@ class _StepItem(QFrame):
         self.set_state("todo")
 
     def set_state(self, state: str) -> None:
+        t = theme_tokens()
         if state == "current":
             self.num.setStyleSheet(
-                "background: #0284c7; color: #ffffff; border-radius: 12px; font-weight: 800;"
+                f"background: {t['accent']}; color: {t['accent_text']}; border-radius: 12px; font-weight: 700;"
             )
-            self.text.setStyleSheet("color: #f8fafc; font-weight: 700;")
+            self.text.setStyleSheet(f"color: {t['text']}; font-weight: 700;")
         elif state == "done":
             self.num.setStyleSheet(
-                "background: #065f46; color: #d1fae5; border-radius: 12px; font-weight: 800;"
+                f"background: {t['ok_bg']}; color: {t['ok_fg']}; border: 1px solid {t['ok_bd']}; border-radius: 12px; font-weight: 700;"
             )
-            self.text.setStyleSheet("color: #94a3b8;")
+            self.text.setStyleSheet(f"color: {t['muted']};")
         else:
             self.num.setStyleSheet(
-                "background: #1f2633; color: #8b949e; border-radius: 12px; font-weight: 700;"
+                f"background: {t['btn']}; color: {t['muted']}; border-radius: 12px; font-weight: 600;"
             )
-            self.text.setStyleSheet("color: #8b949e;")
+            self.text.setStyleSheet(f"color: {t['muted']};")
 
 
 class SetupWizard(QDialog):
@@ -78,11 +80,13 @@ class SetupWizard(QDialog):
         on_save_config: Callable[[AppConfig], None],
         on_log: Callable[[str], None],
         parent: QWidget | None = None,
+        on_pause_osc: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self._get_config = get_config
         self._on_save_config = on_save_config
         self._on_log = on_log
+        self._on_pause_osc = on_pause_osc
         self._flow_language = detect_language(get_config().language)
 
         self._worker: SetupWorker | None = None
@@ -207,7 +211,7 @@ class SetupWizard(QDialog):
         for _ in range(3):
             lbl = QLabel()
             lbl.setWordWrap(True)
-            lbl.setStyleSheet("color: #cbd5e1;")
+            lbl.setObjectName("Muted")
             self._bullet_labels.append(lbl)
             lay.addWidget(lbl)
         lay.addSpacing(8)
@@ -237,7 +241,7 @@ class SetupWizard(QDialog):
         col = QVBoxLayout()
         col.setSpacing(3)
         title = QLabel()
-        title.setStyleSheet("font-weight: 700; color: #f1f5f9;")
+        title.setStyleSheet("font-weight: 700;")
         title.setWordWrap(True)
         desc = QLabel()
         desc.setObjectName("Muted")
@@ -304,7 +308,7 @@ class SetupWizard(QDialog):
 
         self.lbl_hr_hint = QLabel()
         self.lbl_hr_hint.setWordWrap(True)
-        self.lbl_hr_hint.setStyleSheet("color: #7dd3fc;")
+        self.lbl_hr_hint.setObjectName("HintText")
         lay.addWidget(self.lbl_hr_hint)
 
         # Scan row
@@ -392,9 +396,7 @@ class SetupWizard(QDialog):
 
         self.lbl_plan = QLabel()
         self.lbl_plan.setWordWrap(True)
-        self.lbl_plan.setStyleSheet(
-            "background: #0b0e14; border: 1px solid #262c36; border-radius: 8px; padding: 10px;"
-        )
+        self.lbl_plan.setObjectName("CmdPreview")
         lay.addWidget(self.lbl_plan)
 
         deps_card = QFrame()
@@ -403,7 +405,7 @@ class SetupWizard(QDialog):
         deps_col.setContentsMargins(16, 12, 16, 12)
         deps_col.setSpacing(6)
         self.lbl_deps_title = QLabel()
-        self.lbl_deps_title.setStyleSheet("font-weight: 700; color: #f1f5f9;")
+        self.lbl_deps_title.setStyleSheet("font-weight: 700;")
         self.lbl_deps = QLabel()
         self.lbl_deps.setWordWrap(True)
         self.lbl_deps.setObjectName("Muted")
@@ -463,7 +465,9 @@ class SetupWizard(QDialog):
         idx = self.cmb_vrcx.findData(cfg.vrcx_mode)
         self.cmb_vrcx.setCurrentIndex(max(0, idx))
 
-        hr = cfg.hr_source if cfg.hr_source in ("none", "ble_hr", "miband7", "pulsoid") else "miband7"
+        hr = cfg.hr_source if cfg.hr_source in ("none", "ble_hr", "miband7", "pulsoid", "http") else "miband7"
+        if hr == "http" and self.cmb_hr.findData("http") < 0:
+            self.cmb_hr.addItem("HTTP (/hr?bpm=72)", "http")
         idx = self.cmb_hr.findData(hr)
         self.cmb_hr.setCurrentIndex(max(0, idx))
         self.ed_mac.setText(cfg.miband7_mac or cfg.ble_hr_mac)
@@ -515,6 +519,10 @@ class SetupWizard(QDialog):
 
     def _update_footer(self) -> None:
         index = self.stack.currentIndex()
+        busy = (
+            (self._worker is not None and self._worker.isRunning())
+            or (self._deps_worker is not None and self._deps_worker.isRunning())
+        )
         if index == PAGES - 1:
             if self._install_ok:
                 self.btn_next.setText(tr(self._flow_language, "wiz.finish"))
@@ -524,7 +532,11 @@ class SetupWizard(QDialog):
                 self.btn_next.setText(tr(self._flow_language, "wiz.install_btn"))
         else:
             self.btn_next.setText(tr(self._flow_language, "wiz.next"))
-        self.btn_next.setEnabled(not (self._worker is not None and self._worker.isRunning()))
+        self.btn_next.setEnabled(not busy)
+        self.btn_back.setEnabled(not busy)
+        self.btn_skip.setEnabled(not busy)
+        self.btn_install_deps.setEnabled(not busy and bool(self._deps_missing))
+        self.btn_install.setEnabled(not busy)
 
     def _skip(self) -> None:
         cfg = self._get_config()
@@ -760,16 +772,17 @@ class SetupWizard(QDialog):
     def _on_install_done(self, ok: bool, msg: str) -> None:
         lang = self._flow_language
         self.btn_install.setEnabled(True)
+        t = theme_tokens()
         if ok:
             self._install_ok = True
             cfg = self._get_config()
             cfg.onboarding_completed = True
             self._on_save_config(cfg)
             self.lbl_result.setText(tr(lang, "wiz.done_ok"))
-            self.lbl_result.setStyleSheet("color: #34d399; font-weight: 700;")
+            self.lbl_result.setStyleSheet(f"color: {t['ok_fg']}; font-weight: 700;")
         else:
             self.lbl_result.setText(tr(lang, "wiz.done_err", msg=msg))
-            self.lbl_result.setStyleSheet("color: #fb7185;")
+            self.lbl_result.setStyleSheet(f"color: {t['err_fg']};")
             self.btn_install.setText(tr(lang, "wiz.retry"))
         self._append_log(self.lbl_result.text())
         self._refresh_deps()
@@ -813,14 +826,17 @@ class SetupWizard(QDialog):
         if source not in ("ble_hr", "miband7"):
             return
         lang = self._flow_language
+        t = theme_tokens()
         if source == "miband7" and len(cfg.miband7_auth_key) != 32:
-            self.lbl_test.setStyleSheet("color: #fb7185;")
+            self.lbl_test.setStyleSheet(f"color: {t['err_fg']};")
             self.lbl_test.setText(tr(lang, "gs.hr_test_need_key"))
             return
+        if self._on_pause_osc is not None:
+            self._on_pause_osc()
         mac = cfg.miband7_mac if source == "miband7" else cfg.ble_hr_mac
         self.btn_test.setEnabled(False)
         self.btn_test.setText(tr(lang, "gs.testing"))
-        self.lbl_test.setStyleSheet("color: #94a3b8;")
+        self.lbl_test.setStyleSheet(f"color: {t['muted']};")
         self.lbl_test.setText(tr(lang, "gs.hr_test_wait"))
         self._test_thread = HrTestThread(source, mac, cfg.miband7_auth_key, self)
         self._test_thread.progress.connect(self.lbl_test.setText)
@@ -833,7 +849,8 @@ class SetupWizard(QDialog):
         self.btn_test.setText(tr(lang, "gs.test_btn"))
         if not ok and msg == "__TIMEOUT__":
             msg = tr(lang, "gs.hr_test_timeout")
-        self.lbl_test.setStyleSheet("color: #34d399;" if ok else "color: #fb7185;")
+        t = theme_tokens()
+        self.lbl_test.setStyleSheet(f"color: {t['ok_fg'] if ok else t['err_fg']};")
         self.lbl_test.setText(msg)
 
     # ------------------------------------------------------------ translation

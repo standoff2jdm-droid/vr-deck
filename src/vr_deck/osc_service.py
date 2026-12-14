@@ -164,17 +164,19 @@ class OscBridgeEngine:
             self._stop_ev.set()
             srv = self._http_srv
             self._http_srv = None
+            thread = self._main_thread
         if srv is not None:
             try:
                 srv.shutdown()
                 srv.server_close()
             except Exception:
                 pass
-        if self._main_thread is not None:
-            self._main_thread.join(timeout=4.0)
+        if thread is not None:
+            thread.join(timeout=4.0)
         with self._lock:
             self._running = False
-            self._emit_snapshot(BridgeSnapshot(running=False, source=self._config.hr_source))
+            source = self._config.hr_source
+        self._emit_snapshot(BridgeSnapshot(running=False, source=source))
         self._log("[osc] stopped")
 
     def _emit_snapshot(self, snap: BridgeSnapshot) -> None:
@@ -196,7 +198,9 @@ class OscBridgeEngine:
             def _take(self, body: bytes = b"") -> None:
                 parsed = urlparse(self.path)
                 if parsed.path == "/health":
-                    self._send_json(200, {"ok": True, "bpm": engine._hr_state["bpm"]})
+                    with engine._lock:
+                        cur_bpm = engine._hr_state["bpm"]
+                    self._send_json(200, {"ok": True, "bpm": cur_bpm})
                     return
                 q = parse_qs(parsed.query)
                 raw_bpm: object = None
@@ -211,7 +215,8 @@ class OscBridgeEngine:
                     val = int(float(str(raw_bpm)))
                     if val < 0 or val > 255:
                         raise ValueError("bpm out of range")
-                    engine._hr_state.update(bpm=val, ts=time.time())
+                    with engine._lock:
+                        engine._hr_state.update(bpm=val, ts=time.time())
                     self._send_json(200, {"ok": True, "bpm": val})
                 except Exception:
                     self._send_json(400, {"ok": False})
@@ -256,7 +261,10 @@ class OscBridgeEngine:
                 try:
                     with urllib.request.urlopen(req, timeout=5) as resp:
                         data = json.load(resp)
-                    self._hr_state.update(bpm=int(data["data"]["heart_rate"]), ts=time.time())
+                    val = int(data["data"]["heart_rate"])
+                    if 0 <= val <= 300:
+                        with self._lock:
+                            self._hr_state.update(bpm=val, ts=time.time())
                 except Exception as exc:
                     self._log(f"[pulsoid] {exc}")
                 self._stop_ev.wait(2.0)
@@ -364,11 +372,16 @@ class OscBridgeEngine:
 
                 if cfg.hr_source == "fake":
                     sim = int(80 + 20 * math.sin((time.monotonic() - t0) / 5.0))
-                    self._hr_state.update(bpm=sim, ts=time.time())
+                    with self._lock:
+                        self._hr_state.update(bpm=sim, ts=time.time())
 
                 hr_enabled = cfg.hr_source != "none"
-                ok = hr_enabled and (time.time() - self._hr_state["ts"]) < max(3.0, cfg.hr_timeout_sec) and self._hr_state["bpm"] > 0
-                bpm = self._hr_state["bpm"] if ok else 0
+                with self._lock:
+                    hr_ts = float(self._hr_state["ts"])
+                    hr_bpm = int(self._hr_state["bpm"])
+                    hr_status_raw = str(self._hr_state.get("status") or "")
+                ok = hr_enabled and (time.time() - hr_ts) < max(3.0, cfg.hr_timeout_sec) and hr_bpm > 0
+                bpm = hr_bpm if ok else 0
                 stats = collector.sample() if collector is not None else None
 
                 if collector is not None and collector.rapl_denied and not rapl_warned:
@@ -377,7 +390,12 @@ class OscBridgeEngine:
                         "[stats] intel-rapl unreadable (/sys/class/powercap/intel-rapl:0/energy_uj); CPU watts omitted"
                     )
 
-                target = (cfg.vrchat_host, int(cfg.vrchat_port))
+                host = (cfg.vrchat_host or "127.0.0.1").strip()
+                try:
+                    port = int(cfg.vrchat_port)
+                except (TypeError, ValueError):
+                    port = 9000
+                target = (host, port)
                 if cfg.enable_params:
                     param_msgs: list[tuple[str, object]] = []
                     if hr_enabled:
@@ -423,7 +441,7 @@ class OscBridgeEngine:
                         source=cfg.hr_source,
                         bpm=bpm,
                         hr_connected=ok,
-                        hr_status="ok" if ok else str(self._hr_state.get("status") or ""),
+                        hr_status="ok" if ok else hr_status_raw,
                         telemetry=stats,
                         chatbox_preview=msg,
                         packets_sent=self._packets_sent,
@@ -432,6 +450,15 @@ class OscBridgeEngine:
                 )
                 self._stop_ev.wait(max(1.5, float(cfg.osc_interval_sec)))
         finally:
+            with self._lock:
+                srv = self._http_srv
+                self._http_srv = None
+            if srv is not None:
+                try:
+                    srv.shutdown()
+                    srv.server_close()
+                except Exception:
+                    pass
             if collector is not None:
                 collector.close()
             try:

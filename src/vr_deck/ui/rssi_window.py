@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 
 from ..config import load_config
 from ..i18n import detect_language, tr
-from .theme import DARK_STYLESHEET
+from .theme import apply_system_theme, theme_tokens
 
 
 class _RssiStreamThread(QThread):
@@ -71,13 +71,14 @@ class _RssiChart(QWidget):
     def paintEvent(self, _event) -> None:  # type: ignore[override]
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        t = theme_tokens()
         rect = self.rect().adjusted(2, 2, -2, -2)
-        p.setPen(QPen(QColor("#262c36"), 1))
-        p.setBrush(QColor("#0b0e14"))
-        p.drawRoundedRect(rect, 8, 8)
+        p.setPen(QPen(QColor(t["border"]), 1))
+        p.setBrush(QColor(t["base"]))
+        p.drawRoundedRect(rect, 6, 6)
 
         if len(self._samples) < 2:
-            p.setPen(QColor("#64748b"))
+            p.setPen(QColor(t["muted"]))
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._waiting_text)
             return
 
@@ -93,7 +94,7 @@ class _RssiChart(QWidget):
         ]
 
         latest = self._samples[-1]
-        col = QColor("#34d399") if latest >= -65 else (QColor("#fbbf24") if latest >= -78 else QColor("#fb7185"))
+        col = QColor(t["ok_fg"]) if latest >= -65 else (QColor(t["warn_fg"]) if latest >= -78 else QColor(t["err_fg"]))
 
         fill = QPainterPath()
         fill.moveTo(pts[0][0], plot.bottom())
@@ -147,7 +148,7 @@ class RssiMonitorDialog(QDialog):
 
         val_row = QHBoxLayout()
         self.lbl_dbm = QLabel("-- dBm")
-        self.lbl_dbm.setStyleSheet("font-size: 32px; font-weight: 800; color: #f8fafc;")
+        self.lbl_dbm.setStyleSheet("font-size: 28px; font-weight: 700;")
         self.lbl_dev = QLabel("--")
         self.lbl_dev.setObjectName("Muted")
         val_row.addWidget(self.lbl_dbm)
@@ -193,9 +194,10 @@ class RssiMonitorDialog(QDialog):
         self._history.append(sample.rssi)
         self._pkt_times.append(sample.ts)
         label, pct = rssi_quality(sample.rssi)
-        color = "#34d399" if sample.rssi >= -65 else ("#fbbf24" if sample.rssi >= -78 else "#fb7185")
+        t = theme_tokens()
+        color = t["ok_fg"] if sample.rssi >= -65 else (t["warn_fg"] if sample.rssi >= -78 else t["err_fg"])
 
-        self.lbl_dbm.setStyleSheet(f"font-size: 32px; font-weight: 800; color: {color};")
+        self.lbl_dbm.setStyleSheet(f"font-size: 28px; font-weight: 700; color: {color};")
         self.lbl_dbm.setText(f"{sample.rssi} dBm")
         self.lbl_dev.setText(f"{sample.name} ({sample.mac})")
         self.bar.setValue(pct)
@@ -232,7 +234,7 @@ def run_rssi_gui(mac: str = "") -> int:
 
     app = QApplication(sys.argv)
     app.setApplicationName("VR Deck BLE RSSI")
-    app.setStyleSheet(DARK_STYLESHEET)
+    apply_system_theme(app)
 
     dlg = RssiMonitorDialog(initial_mac=resolved_mac, lang=lang, auto_start=True)
     dlg.show()

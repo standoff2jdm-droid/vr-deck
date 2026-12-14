@@ -368,7 +368,11 @@ def _run_stream(
                 del tail[: len(tail) - 60]
         if stop_ev is not None and stop_ev.is_set():
             proc.terminate()
-            proc.wait(timeout=5)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
             return -1
     return proc.wait()
 
@@ -523,12 +527,14 @@ def install_wivrn(
             return False, f"Missing build tool: {tool}"
 
     repo_dir = Path.home() / ".local" / "src" / "wivrn"
-    if not (repo_dir / "CMakeLists.txt").exists():
+    patched_marker = repo_dir / ".vr-deck-patched"
+    if not (repo_dir / "CMakeLists.txt").exists() or not patched_marker.exists():
         if not _clone_or_update("https://github.com/WiVRn/WiVRn.git", "v26.11", repo_dir, log_cb, stop_ev):
             return False, "Failed to clone WiVRn"
         patches = get_bundled_wivrn_patches()
         if not _apply_patches(repo_dir, patches, log_cb, stop_ev):
             return False, "Failed to apply WiVRn patches"
+        patched_marker.write_text("ok\n", encoding="utf-8")
     else:
         log_cb(f"[wivrn] using prepared patched repo {repo_dir}")
 
@@ -586,9 +592,11 @@ def install_vrcx0(
     if mode == "skip":
         return True, "Skipped VRCX-0"
     if mode == "appimage":
-        if cfg.companion_cmd and Path(cfg.companion_cmd).exists():
-            log_cb(f"[vrcx-0] using existing {cfg.companion_cmd}")
-            return True, cfg.companion_cmd
+        if cfg.companion_cmd.strip():
+            first_tok = os.path.expanduser(cfg.companion_cmd.strip().split()[0])
+            if Path(first_tok).is_file() or shutil.which(first_tok):
+                log_cb(f"[vrcx-0] using existing {cfg.companion_cmd}")
+                return True, cfg.companion_cmd
         found = shutil.which("vrcx-0")
         if found:
             cfg.companion_cmd = found
@@ -637,10 +645,13 @@ def install_vrcx0(
         return False, f"Built vrcx-0 binary not found at {built}"
     dest = Path.home() / ".local" / "bin" / "vrcx-0"
     dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dest = dest.with_name("vrcx-0.tmp")
     try:
-        shutil.copy2(built, dest)
-        os.chmod(dest, 0o755)
+        shutil.copy2(built, tmp_dest)
+        os.chmod(tmp_dest, 0o755)
+        tmp_dest.replace(dest)
     except OSError as exc:
+        tmp_dest.unlink(missing_ok=True)
         return False, f"Cannot install VRCX-0 to {dest}: {exc}"
     cfg.companion_cmd = str(dest)
     return True, str(dest)
@@ -746,7 +757,7 @@ def _find_installed_xrizer() -> Optional[Path]:
         Path("/usr/lib/xrizer"),
         Path.home() / ".local" / "share" / "xrizer",
     ):
-        if (candidate / "bin" / "linux64" / "vrclient.so").is_file() or candidate.exists():
+        if (candidate / "bin" / "linux64" / "vrclient.so").is_file():
             return candidate
     return None
 
@@ -824,13 +835,16 @@ def install_xrizer(
         if dest.exists():
             shutil.rmtree(dest)
         dest.mkdir(parents=True, exist_ok=True)
+        dest_resolved = dest.resolve()
         with zipfile.ZipFile(tmp_zip) as zf:
             for info in zf.infolist():
                 parts = PurePosixPath(info.filename).parts
-                if len(parts) <= 1:
+                if len(parts) <= 1 or ".." in parts:
                     continue
                 rel = Path(*parts[1:])
-                target = dest / rel
+                target = (dest / rel).resolve()
+                if dest_resolved not in target.parents and target != dest_resolved:
+                    continue
                 if info.is_dir():
                     target.mkdir(parents=True, exist_ok=True)
                 else:
@@ -851,21 +865,31 @@ def set_vrchat_launch_options_in_vdf(
     required_env: str = "PRESSURE_VESSEL_IMPORT_OPENXR_1_RUNTIMES=1",
 ) -> tuple[str, bool]:
     """Ensure VRChat (AppID 438100) has required_env + %command% in a Steam localconfig.vdf."""
-    app_match = re.search(r'^([ \t]*)"438100"\s*\n\1\{', text, flags=re.MULTILINE)
+    search_start = 0
+    search_end = len(text)
+    apps_match = re.search(r'^([ \t]*)"apps"\s*\n\1\{', text, flags=re.MULTILINE)
+    if apps_match:
+        apps_indent = apps_match.group(1)
+        apps_close = re.search(rf"^{re.escape(apps_indent)}\}}", text[apps_match.end():], flags=re.MULTILINE)
+        if apps_close:
+            search_start = apps_match.end()
+            search_end = apps_match.end() + apps_close.start()
+
+    app_match = re.search(r'^([ \t]*)"438100"\s*\n\1\{', text[search_start:search_end], flags=re.MULTILINE)
     if not app_match:
         return text, False
 
     indent = app_match.group(1)
     inner_indent = indent + "\t"
-    block_start = app_match.end()
-    close_match = re.search(rf"^{re.escape(indent)}\}}", text[block_start:], flags=re.MULTILINE)
+    block_start = search_start + app_match.end()
+    close_match = re.search(rf"^{re.escape(indent)}\}}", text[block_start:search_end], flags=re.MULTILINE)
     if not close_match:
         return text, False
 
     block_end = block_start + close_match.start()
     block = text[block_start:block_end]
 
-    launch_re = re.compile(r'^([ \t]*)"LaunchOptions"[ \t]+"([^"]*)"', flags=re.MULTILINE)
+    launch_re = re.compile(r'^([ \t]*)"LaunchOptions"[ \t]+"((?:[^"\\]|\\.)*)"', flags=re.MULTILINE)
     launch_match = launch_re.search(block)
     if launch_match:
         existing = launch_match.group(2).strip()

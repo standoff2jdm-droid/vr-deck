@@ -4,20 +4,14 @@ from __future__ import annotations
 from collections import deque
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget
+
+from .theme import theme_tokens
 
 
 class StatusPill(QLabel):
-    """Compact colored status badge."""
-
-    _PALETTE = {
-        "ok": ("#064e3b", "#34d399", "#059669"),
-        "warn": ("#451a03", "#fbbf24", "#d97706"),
-        "error": ("#4c0519", "#fb7185", "#e11d48"),
-        "muted": ("#1e293b", "#94a3b8", "#334155"),
-        "info": ("#0c4a6e", "#38bdf8", "#0284c7"),
-    }
+    """Compact colored status badge bound to the active system palette."""
 
     def __init__(self, text: str = "--", state: str = "muted", parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
@@ -35,10 +29,18 @@ class StatusPill(QLabel):
             self.setText(text)
         if state != self._cur_state:
             self._cur_state = state
-            bg, fg, border = self._PALETTE.get(state, self._PALETTE["muted"])
+            t = theme_tokens()
+            palette_map = {
+                "ok": (t["ok_bg"], t["ok_fg"], t["ok_bd"]),
+                "warn": (t["warn_bg"], t["warn_fg"], t["warn_bd"]),
+                "error": (t["err_bg"], t["err_fg"], t["err_bd"]),
+                "muted": (t["side"], t["muted"], t["border"]),
+                "info": (t["info_bg"], t["info_fg"], t["info_bd"]),
+            }
+            bg, fg, border = palette_map.get(state, palette_map["muted"])
             self.setStyleSheet(
                 f"background-color: {bg}; color: {fg}; border: 1px solid {border}; "
-                "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 700;"
+                "border-radius: 6px; padding: 2px 8px; font-size: 11px; font-weight: 600;"
             )
 
 
@@ -50,10 +52,7 @@ class MetricCard(QFrame):
         self._cur_value: str | None = None
         self._cur_sub: str | None = None
         self.setObjectName("Card")
-        self.setStyleSheet(
-            f"QFrame#Card {{ background-color: #161b22; border: 1px solid #262c36; "
-            f"border-top: 3px solid {accent_hex}; border-radius: 10px; }}"
-        )
+        self.setStyleSheet(f"QFrame#Card {{ border-top: 2px solid {accent_hex}; }}")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 10, 14, 12)
         layout.setSpacing(4)
@@ -99,14 +98,15 @@ class HeartRateChart(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
+        t = theme_tokens()
         rect = self.rect().adjusted(4, 4, -4, -4)
-        painter.setPen(QPen(QColor("#262c36"), 1))
-        painter.setBrush(QColor("#0b0e14"))
-        painter.drawRoundedRect(rect, 8, 8)
+        painter.setPen(QPen(QColor(t["border"]), 1))
+        painter.setBrush(QColor(t["base"]))
+        painter.drawRoundedRect(rect, 6, 6)
 
         valid = [v for v in self._samples if v > 0]
         if len(valid) < 2:
-            painter.setPen(QColor("#64748b"))
+            painter.setPen(QColor(t["muted"]))
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._waiting_text)
             return
 
@@ -124,6 +124,7 @@ class HeartRateChart(QWidget):
             y = plot.bottom() - norm * plot.height()
             points.append((x, y, val > 0))
 
+        line_color = QColor(t["err_fg"])
         active = [(x, y) for x, y, ok in points if ok]
         if len(active) >= 2:
             fill_path = QPainterPath()
@@ -134,19 +135,19 @@ class HeartRateChart(QWidget):
             fill_path.closeSubpath()
 
             grad = QLinearGradient(0, plot.top(), 0, plot.bottom())
-            grad.setColorAt(0.0, QColor(251, 113, 133, 95))
-            grad.setColorAt(1.0, QColor(251, 113, 133, 0))
+            grad.setColorAt(0.0, QColor(line_color.red(), line_color.green(), line_color.blue(), 80))
+            grad.setColorAt(1.0, QColor(line_color.red(), line_color.green(), line_color.blue(), 0))
             painter.fillPath(fill_path, grad)
 
             line_path = QPainterPath()
             line_path.moveTo(*active[0])
             for x, y in active[1:]:
                 line_path.lineTo(x, y)
-            painter.setPen(QPen(QColor("#fb7185"), 2.4))
+            painter.setPen(QPen(line_color, 2.2))
             painter.drawPath(line_path)
 
         avg = sum(valid) / len(valid)
-        painter.setPen(QColor("#94a3b8"))
+        painter.setPen(QColor(t["muted"]))
         painter.drawText(
             rect.adjusted(10, 4, -10, -4),
             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight,

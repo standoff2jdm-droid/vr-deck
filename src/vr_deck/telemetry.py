@@ -31,7 +31,7 @@ def _read_int_file(path: str) -> Optional[int]:
     try:
         with open(path, "r", encoding="utf-8") as fh:
             return int(fh.read().strip())
-    except OSError:
+    except (OSError, ValueError):
         return None
 
 
@@ -100,11 +100,18 @@ class CPUMonitor:
         self._sample_rapl_watts()
 
     def _sample_cpu_pct(self) -> Optional[int]:
-        line = _read_text("/proc/stat").splitlines()[0] if os.path.exists("/proc/stat") else ""
-        parts = line.split()
+        if not os.path.exists("/proc/stat"):
+            return None
+        lines = _read_text("/proc/stat").splitlines()
+        if not lines:
+            return None
+        parts = lines[0].split()
         if len(parts) < 5 or parts[0] != "cpu":
             return None
-        nums = [int(x) for x in parts[1:]]
+        try:
+            nums = [int(x) for x in parts[1:]]
+        except ValueError:
+            return None
         idle = nums[3] + (nums[4] if len(nums) > 4 else 0)
         total = sum(nums)
         if self._prev_total is None or self._prev_idle is None:
@@ -136,7 +143,7 @@ class CPUMonitor:
             self.rapl_denied = True
             self._prev_uj = None
             return None
-        except OSError:
+        except (OSError, ValueError):
             return None
 
         now = time.monotonic()
@@ -188,6 +195,7 @@ class GPUMonitor:
         self._nvml = None
         self._handle = None
         self._initialized = False
+        self._nvml_unavailable = False
         self._amd_dev: Optional[Path] = None
         self._amd_temp_path: Optional[str] = None
         self._amd_power_path: Optional[str] = None
@@ -199,6 +207,8 @@ class GPUMonitor:
     def _try_init_nvml(self) -> bool:
         if self._initialized and self._handle is not None:
             return True
+        if self._nvml_unavailable:
+            return False
         try:
             if self._nvml is None:
                 nv = ctypes.CDLL("libnvidia-ml.so.1")
@@ -230,6 +240,11 @@ class GPUMonitor:
                 self._nvml.nvmlDeviceGetHandleByIndex_v2(self._index, ctypes.byref(handle)) != 0
                 or not handle.value
             ):
+                try:
+                    self._nvml.nvmlShutdown()
+                except Exception:
+                    pass
+                self._nvml_unavailable = True
                 return False
             self._handle = handle
             self._initialized = True
@@ -238,6 +253,7 @@ class GPUMonitor:
         except Exception:
             self._handle = None
             self._initialized = False
+            self._nvml_unavailable = True
             return False
 
     def _init_amd(self) -> bool:
@@ -264,14 +280,17 @@ class GPUMonitor:
         return True
 
     def read(self) -> tuple[Optional[int], Optional[int], Optional[float]]:
-        if self.vendor == "nvidia" or self._try_init_nvml():
-            return self._read_nvml()
-        if self._amd_dev is not None or self._init_amd():
+        if self.vendor == "nvidia":
+            if self._try_init_nvml():
+                return self._read_nvml()
+            return None, None, None
+        if self._amd_dev is not None or (self.vendor == "unknown" and self._init_amd()):
             return self._read_amd()
         return None, None, None
 
     def _read_nvml(self) -> tuple[Optional[int], Optional[int], Optional[float]]:
-        assert self._nvml is not None and self._handle is not None
+        if self._nvml is None or self._handle is None:
+            return None, None, None
         gpu_pct: Optional[int] = None
         temp_c: Optional[int] = None
         power_w: Optional[float] = None
@@ -294,6 +313,10 @@ class GPUMonitor:
             power_w = round(pwr_mw.value / 1000.0, 1)
 
         if rc_u != 0 and rc_t != 0 and rc_p != 0:
+            try:
+                self._nvml.nvmlShutdown()
+            except Exception:
+                pass
             self._initialized = False
             self._handle = None
         return gpu_pct, temp_c, power_w

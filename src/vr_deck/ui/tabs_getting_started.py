@@ -27,6 +27,7 @@ from ..diagnostics import build_diagnostics_report
 from ..fork_builder import build_deps_supported, find_missing_build_deps, is_immutable_distro
 from ..i18n import detect_language, tr
 from ..preflight import CheckResult
+from .theme import theme_tokens
 from .widgets import StatusPill
 from .workers import BleScanThread, HrTestThread, PreflightWorker, SetupWorker, plan_components
 
@@ -94,7 +95,7 @@ class GettingStartedTab(QWidget):
         title_col = QVBoxLayout()
         title_col.setSpacing(3)
         self.lbl_title = QLabel()
-        self.lbl_title.setStyleSheet("font-size: 16px; font-weight: 700; color: #f8fafc;")
+        self.lbl_title.setObjectName("SectionTitle")
         self.lbl_subtitle = QLabel()
         self.lbl_subtitle.setObjectName("Muted")
         self.lbl_subtitle.setWordWrap(True)
@@ -201,7 +202,8 @@ class GettingStartedTab(QWidget):
         self.cmb_hr_type.addItem("", "ble_hr")
         self.cmb_hr_type.addItem("", "miband7")
         self.cmb_hr_type.addItem("", "pulsoid")
-        h_idx = self.cmb_hr_type.findData(cfg.hr_source if cfg.hr_source in ("none", "ble_hr", "miband7", "pulsoid") else "miband7")
+        self.cmb_hr_type.addItem("HTTP (/hr?bpm=72)", "http")
+        h_idx = self.cmb_hr_type.findData(cfg.hr_source if cfg.hr_source in ("none", "ble_hr", "miband7", "pulsoid", "http") else "miband7")
         if h_idx >= 0:
             self.cmb_hr_type.setCurrentIndex(h_idx)
         self.cmb_hr_type.currentIndexChanged.connect(self._update_hr_visibility)
@@ -209,7 +211,7 @@ class GettingStartedTab(QWidget):
 
         self.lbl_hr_guide = QLabel()
         self.lbl_hr_guide.setWordWrap(True)
-        self.lbl_hr_guide.setStyleSheet("color: #7dd3fc;")
+        self.lbl_hr_guide.setObjectName("HintText")
         hr_v.addWidget(self.lbl_hr_guide)
 
         self.hr_form_wrap = QWidget()
@@ -292,7 +294,7 @@ class GettingStartedTab(QWidget):
 
         # Environment Readiness Checklist
         self.checks_hdr = QLabel()
-        self.checks_hdr.setStyleSheet("font-weight: 700; color: #cbd5e1; margin-top: 4px;")
+        self.checks_hdr.setObjectName("SectionTitle")
         root.addWidget(self.checks_hdr)
 
         self._checks_box = QVBoxLayout()
@@ -402,6 +404,24 @@ class GettingStartedTab(QWidget):
     def _reset_diag_button(self) -> None:
         self.btn_diag.setText(tr(self._lang(), "gs.copy_diag"))
 
+    def sync_from_config(self) -> None:
+        cfg = self._on_get_config()
+        self.chk_complete.blockSignals(True)
+        self.chk_complete.setChecked(cfg.onboarding_completed)
+        self.chk_complete.blockSignals(False)
+        h_idx = self.cmb_hr_type.findData(cfg.hr_source if cfg.hr_source in ("none", "ble_hr", "miband7", "pulsoid", "http") else "miband7")
+        if h_idx >= 0:
+            self.cmb_hr_type.setCurrentIndex(h_idx)
+        self.ed_mac.setText(cfg.miband7_mac if cfg.hr_source == "miband7" else cfg.ble_hr_mac)
+        self.ed_auth.setText(cfg.miband7_auth_key)
+        self.ed_pulsoid.setText(cfg.pulsoid_token)
+        v_idx = self.cmb_vrcx_mode.findData(cfg.vrcx_mode)
+        if v_idx >= 0:
+            self.cmb_vrcx_mode.setCurrentIndex(v_idx)
+        s_idx = self.cmb_slimevr_mode.findData(cfg.slimevr_mode)
+        if s_idx >= 0:
+            self.cmb_slimevr_mode.setCurrentIndex(s_idx)
+
     def _save_wizard_choices(self) -> AppConfig:
         cfg = self._get_config()
         cfg.wivrn_build_mode = str(self.cmb_wivrn_mode.currentData())
@@ -465,14 +485,15 @@ class GettingStartedTab(QWidget):
         cfg = self._save_wizard_choices()
         src = cfg.hr_source
         mac = cfg.miband7_mac if src == "miband7" else cfg.ble_hr_mac
+        t = theme_tokens()
         if src == "miband7" and len(cfg.miband7_auth_key) != 32:
-            self.lbl_hr_test_status.setStyleSheet("color: #fb7185;")
+            self.lbl_hr_test_status.setStyleSheet(f"color: {t['err_fg']};")
             self.lbl_hr_test_status.setText(tr(lang, "gs.hr_test_need_key"))
             return
         self._on_pause_osc()
         self.btn_test_hr.setEnabled(False)
         self.btn_test_hr.setText(tr(lang, "gs.testing"))
-        self.lbl_hr_test_status.setStyleSheet("color: #94a3b8;")
+        self.lbl_hr_test_status.setStyleSheet(f"color: {t['muted']};")
         self.lbl_hr_test_status.setText(tr(lang, "gs.hr_test_wait"))
         self._test_thread = HrTestThread(src, mac, cfg.miband7_auth_key, self)
         self._test_thread.progress.connect(lambda m: self.lbl_hr_test_status.setText(m))
@@ -485,7 +506,8 @@ class GettingStartedTab(QWidget):
         self.btn_test_hr.setText(tr(lang, "gs.test_btn"))
         if not ok and msg == "__TIMEOUT__":
             msg = tr(lang, "gs.hr_test_timeout")
-        self.lbl_hr_test_status.setStyleSheet("color: #34d399;" if ok else "color: #fb7185;")
+        t = theme_tokens()
+        self.lbl_hr_test_status.setStyleSheet(f"color: {t['ok_fg'] if ok else t['err_fg']};")
         self.lbl_hr_test_status.setText(msg)
 
     def _run_install(self) -> None:
@@ -619,7 +641,7 @@ class GettingStartedTab(QWidget):
             col.setSpacing(2)
             head = QLabel(f"{res.title}  —  {res.summary}")
             head.setWordWrap(True)
-            head.setStyleSheet("font-weight: 700; color: #f1f5f9;")
+            head.setStyleSheet("font-weight: 700;")
             detail = QLabel(res.detail)
             detail.setObjectName("Muted")
             detail.setWordWrap(True)
@@ -633,10 +655,7 @@ class GettingStartedTab(QWidget):
                 cmd = QLabel(res.command_hint)
                 cmd.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
                 cmd.setWordWrap(True)
-                cmd.setStyleSheet(
-                    "background: #0b0e14; color: #7dd3fc; border: 1px solid #262c36; "
-                    "border-radius: 5px; padding: 4px 8px; font-family: monospace; font-size: 11px;"
-                )
+                cmd.setObjectName("CmdPreview")
                 btn_copy = QPushButton(tr(lang, "gs.copy_cmd"))
                 btn_copy.clicked.connect(
                     lambda _=False, text=res.command_hint: QApplication.clipboard().setText(text)
