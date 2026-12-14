@@ -553,7 +553,33 @@ def _ensure_vrchat_prereqs() -> None:
         pass
 
 
+def is_headset_connected() -> bool:
+    """Return True when WiVRn has an active headset session (prevents xrizer crash)."""
+    if not _pgrep_exact("wivrn-server"):
+        return False
+    try:
+        from .telemetry import HeadsetBatteryMonitor
+
+        mon = HeadsetBatteryMonitor()
+        try:
+            if mon._ensure_connected() and mon._lib is not None and mon._root.value:
+                import ctypes
+
+                cnt = ctypes.c_uint32(0)
+                if mon._lib.mnd_root_get_device_count(mon._root, ctypes.byref(cnt)) == 0:
+                    return cnt.value > 0
+        finally:
+            mon.close()
+    except Exception:
+        pass
+    return False
+
+
 def launch_vrchat(cfg: AppConfig) -> tuple[bool, str]:
+    if not _pgrep_exact("wivrn-server"):
+        return False, "WiVRn is not running — open WiVRn and connect your headset first."
+    if not is_headset_connected():
+        return False, "Headset is not connected in WiVRn yet — connect your headset before launching VRChat (xrizer requires an active headset)."
     _ensure_vrchat_prereqs()
     cmd_str = cfg.steam_launch_cmd.strip() or "steam steam://launch/438100/VR"
     try:
