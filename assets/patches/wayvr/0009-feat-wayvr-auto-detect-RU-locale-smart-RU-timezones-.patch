@@ -1,0 +1,239 @@
+From 95d4ac128d91942ea8593b01ff73f48b56d788e4 Mon Sep 17 00:00:00 2001
+From: xzen <standoff2jdm@gmail.com>
+Date: Fri, 18 Dec 2026 19:57:28 +0700
+Subject: [PATCH] feat(wayvr): auto-detect RU locale, smart RU timezones &
+ zero-setup defaults
+
+---
+ wayvr/src/gui/panel/label.rs | 35 ++++++++++++++++++--
+ wlx-common/src/config.rs     | 37 ++++++++++++++++-----
+ wlx-common/src/locale.rs     | 64 +++++++++++++++++++++++++++++++++++-
+ 3 files changed, 124 insertions(+), 12 deletions(-)
+
+diff --git a/wayvr/src/gui/panel/label.rs b/wayvr/src/gui/panel/label.rs
+index cc19524..01c414e 100644
+--- a/wayvr/src/gui/panel/label.rs
++++ b/wayvr/src/gui/panel/label.rs
+@@ -114,11 +114,40 @@ pub(super) fn setup_custom_label<S: 'static>(
+ 
+             let format = match display {
+                 "name" => {
++                    let is_ru = matches!(
++                        app.wgui_globals.i18n().get_locale().get_matched(),
++                        "ru" | "ru_RU"
++                    );
+                     let maybe_pretty_tz = tz_str.and_then(|tz_name| {
+-                        tz_name.split('/').next_back().map(|x| x.replace('_', " "))
++                        tz_name
++                            .split('/')
++                            .next_back()
++                            .map(|x| x.replace('_', " "))
+                     });
+ 
+-                    let pretty_tz = maybe_pretty_tz.as_ref().map_or("Local", |x| x.as_str());
++                    let pretty_tz: std::borrow::Cow<'_, str> = match (is_ru, maybe_pretty_tz.as_deref()) {
++                        (true, None) => "Местное".into(),
++                        (true, Some("Moscow")) => "Москва".into(),
++                        (true, Some("Vladivostok")) => "Владивосток".into(),
++                        (true, Some("Krasnoyarsk")) => "Красноярск".into(),
++                        (true, Some("Novosibirsk")) => "Новосибирск".into(),
++                        (true, Some("Yekaterinburg")) => "Екатеринбург".into(),
++                        (true, Some("Kaliningrad")) => "Калининград".into(),
++                        (true, Some("Samara")) => "Самара".into(),
++                        (true, Some("Omsk")) => "Омск".into(),
++                        (true, Some("Irkutsk")) => "Иркутск".into(),
++                        (true, Some("Yakutsk")) => "Якутск".into(),
++                        (true, Some("Magadan")) => "Магадан".into(),
++                        (true, Some("Kamchatka")) => "Камчатка".into(),
++                        (true, Some("Sakhalin")) => "Сахалин".into(),
++                        (true, Some("Tokyo")) => "Токио".into(),
++                        (true, Some("Paris")) => "Париж".into(),
++                        (true, Some("London")) => "Лондон".into(),
++                        (true, Some("Berlin")) => "Берлин".into(),
++                        (true, Some("New York")) => "Нью-Йорк".into(),
++                        (_, Some(other)) => other.into(),
++                        (false, None) => "Local".into(),
++                    };
+ 
+                     let mut globals = layout.state.globals.get();
+                     layout
+@@ -126,7 +155,7 @@ pub(super) fn setup_custom_label<S: 'static>(
+                         .widgets
+                         .cast_as::<WidgetLabel>(attribs.widget_id)
+                         .unwrap()
+-                        .set_text_simple(&mut globals, Translation::from_raw_text(pretty_tz));
++                        .set_text_simple(&mut globals, Translation::from_raw_text(pretty_tz.as_ref()));
+ 
+                     // does not need to be dynamic
+                     return;
+diff --git a/wlx-common/src/config.rs b/wlx-common/src/config.rs
+index 87f2fce..3b29aae 100644
+--- a/wlx-common/src/config.rs
++++ b/wlx-common/src/config.rs
+@@ -305,20 +305,40 @@ where
+ 	Ok(T::deserialize(value).unwrap_or_default())
+ }
+ 
++fn def_language() -> Option<locale::Language> {
++	locale::Language::from_system_env()
++}
++
+ fn def_timezones() -> Vec<String> {
+ 	const EMEA: i32 = -60 * 60; // UTC-1
+ 	const APAC: i32 = 5 * 60 * 60; // UTC+5
+ 
+-	let offset = chrono::Local::now().offset().fix();
+-	match offset.local_minus_utc() {
++	let offset_sec = chrono::Local::now().offset().fix().local_minus_utc();
++	let is_ru = matches!(locale::Language::from_system_env(), Some(locale::Language::Russian));
++	if is_ru {
++		return match offset_sec {
++			// Moscow / Western Russia (UTC+2..+4): show Siberia & Far East
++			..=14400 => vec!["Asia/Krasnoyarsk".into(), "Asia/Vladivostok".into()],
++			// Urals / Siberia (UTC+5..+9, e.g. Krasnoyarsk UTC+7): show Moscow & Vladivostok
++			14401..=32400 => vec!["Europe/Moscow".into(), "Asia/Vladivostok".into()],
++			// Far East (UTC+10..+12): show Moscow & Krasnoyarsk
++			_ => vec!["Europe/Moscow".into(), "Asia/Krasnoyarsk".into()],
++		};
++	}
++
++	match offset_sec {
+ 		i32::MIN..EMEA => vec!["Europe/Paris".into(), "Asia/Tokyo".into()],
+ 		EMEA..APAC => vec!["America/New_York".into(), "Asia/Tokyo".into()],
+ 		APAC..=i32::MAX => vec!["Europe/Paris".into(), "America/New_York".into()],
+ 	}
+ }
+ 
+-fn def_default() -> Arc<str> {
+-	"Default".into()
++fn def_palette() -> Arc<str> {
++	"Everforest".into()
++}
++
++const fn def_handsfree_pointer() -> HandsfreePointer {
++	HandsfreePointer::Hmd
+ }
+ 
+ fn def_theme_path() -> Arc<str> {
+@@ -334,7 +354,8 @@ pub struct GeneralConfig {
+ 	#[serde(default = "def_theme_path")]
+ 	pub theme_path: Arc<str>,
+ 
+-	pub language: Option<locale::Language>, // auto-detected at runtime if unset
++	#[serde(default = "def_language")]
++	pub language: Option<locale::Language>, // auto-detected from system locale if unset
+ 
+ 	#[serde(default = "def_one")]
+ 	#[serde(alias = "ui_animation_speed", alias = "animation_speed" /* old name */)]
+@@ -540,7 +561,7 @@ pub struct GeneralConfig {
+ 	#[serde(default)]
+ 	pub keyboard_middle_click_mode: AltModifier,
+ 
+-	#[serde(default)]
++	#[serde(default = "def_handsfree_pointer")]
+ 	pub handsfree_pointer: HandsfreePointer,
+ 
+ 	#[serde(default)]
+@@ -552,7 +573,7 @@ pub struct GeneralConfig {
+ 	#[serde(default)]
+ 	pub chroma_key_params: ChromaKeyParams,
+ 
+-	#[serde(default)]
++	#[serde(default = "def_true")]
+ 	pub tutorial_graduated: bool,
+ 
+ 	#[serde(default)]
+@@ -576,7 +597,7 @@ pub struct GeneralConfig {
+ 	#[serde(default)]
+ 	pub whisper_recent_languages: Vec<Arc<str>>,
+ 
+-	#[serde(default = "def_default")]
++	#[serde(default = "def_palette")]
+ 	pub color_palette: Arc<str>,
+ 
+ 	#[serde(default)]
+diff --git a/wlx-common/src/locale.rs b/wlx-common/src/locale.rs
+index f0f391c..5cd3852 100644
+--- a/wlx-common/src/locale.rs
++++ b/wlx-common/src/locale.rs
+@@ -52,6 +52,68 @@ impl Language {
+ 	pub const fn all_codes() -> &'static [&'static str] {
+ 		&["en", "pl", "ja", "de", "it", "zh_CN", "es", "sv", "ru"]
+ 	}
++
++	pub fn from_locale_str(raw: &str) -> Option<Self> {
++		let cleaned = raw
++			.trim()
++			.trim_matches('"')
++			.trim_matches('\'')
++			.split(['.', '@'])
++			.next()
++			.unwrap_or("")
++			.to_lowercase();
++		if cleaned.is_empty() || cleaned == "c" || cleaned == "posix" {
++			return None;
++		}
++		if cleaned.starts_with("ru") {
++			Some(Self::Russian)
++		} else if cleaned.starts_with("en_gb") || cleaned.starts_with("en-gb") {
++			Some(Self::British)
++		} else if cleaned.starts_with("en") {
++			Some(Self::English)
++		} else if cleaned.starts_with("pl") {
++			Some(Self::Polish)
++		} else if cleaned.starts_with("ja") {
++			Some(Self::Japanese)
++		} else if cleaned.starts_with("de") {
++			Some(Self::German)
++		} else if cleaned.starts_with("it") {
++			Some(Self::Italian)
++		} else if cleaned.starts_with("zh") {
++			Some(Self::ChineseSimplified)
++		} else if cleaned.starts_with("es") {
++			Some(Self::Spanish)
++		} else if cleaned.starts_with("sv") {
++			Some(Self::Swedish)
++		} else {
++			None
++		}
++	}
++
++	pub fn from_system_env() -> Option<Self> {
++		for var in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
++			if let Ok(val) = std::env::var(var)
++				&& let Some(lang) = Self::from_locale_str(&val)
++			{
++				return Some(lang);
++			}
++		}
++		// Fallback to /etc/locale.conf when launched under a stripped systemd/WiVRn environment
++		if let Ok(text) = std::fs::read_to_string("/etc/locale.conf") {
++			for line in text.lines() {
++				let trimmed = line.trim();
++				if let Some(rest) = trimmed
++					.strip_prefix("LC_ALL=")
++					.or_else(|| trimmed.strip_prefix("LC_MESSAGES="))
++					.or_else(|| trimmed.strip_prefix("LANG="))
++					&& let Some(lang) = Self::from_locale_str(rest)
++				{
++					return Some(lang);
++				}
++			}
++		}
++		None
++	}
+ }
+ 
+ pub struct WayVRLangsList {}
+@@ -86,7 +148,7 @@ impl wgui::assets::LangProvider for WayVRLangProvider {
+ 
+ impl WayVRLangProvider {
+ 	pub fn from_config(config: &GeneralConfig) -> Self {
+-		if let Some(lang) = &config.language {
++		if let Some(lang) = config.language.or_else(Language::from_system_env) {
+ 			return Self {
+ 				forced_lang: Some(lang.code().into()),
+ 			};
+-- 
+2.56.1
+

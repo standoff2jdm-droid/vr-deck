@@ -1,0 +1,29 @@
+[package]
+name = "vr-deck-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "VR Deck GTK4/libadwaita GUI and CLI binaries (vr-deck, vr-deck-osc)."
+
+[[bin]]
+name = "vr-deck"
+path = "src/main.rs"
+
+[[bin]]
+name = "vr-deck-osc"
+path = "src/bin/vr-deck-osc.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+gtk4.workspace = true
+ksni.workspace = true
+libadwaita.workspace = true
+libc.workspace = true
+miband7-ble-hr = { path = "../miband7-ble-hr" }
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+vr-deck-core = { path = "../vr-deck-core" }

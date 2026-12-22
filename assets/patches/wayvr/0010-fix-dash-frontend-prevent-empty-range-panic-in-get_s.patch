@@ -1,0 +1,76 @@
+From 007ed12e967645a89daf7c49ac48e736d505cf3f Mon Sep 17 00:00:00 2001
+From: VR Deck <vr-deck@localhost>
+Date: Mon, 21 Dec 2026 06:00:09 +0700
+Subject: [PATCH] fix(dash-frontend): prevent empty-range panic in
+ get_supporter_anim
+
+---
+ dash-frontend/src/tab/home.rs | 42 ++++++++++++++++++++++-------------
+ 1 file changed, 27 insertions(+), 15 deletions(-)
+
+diff --git a/dash-frontend/src/tab/home.rs b/dash-frontend/src/tab/home.rs
+index 6d29655..c14d73b 100644
+--- a/dash-frontend/src/tab/home.rs
++++ b/dash-frontend/src/tab/home.rs
+@@ -32,22 +32,30 @@ fn get_supporter_anim(
+ 	supporters: Rc<cached_fetcher::Supporters>,
+ 	prev_supporter_name: String,
+ ) -> Animation {
+-	let username = loop {
+-		let total_tickets: u32 = supporters.supporters.iter().map(|s| s.tickets()).sum();
+-		let jackpot = rand::random_range(0..total_tickets);
+-		let mut cumulative = 0u32;
+-		let random_supporter = supporters
++	let total_tickets: u32 = supporters.supporters.iter().map(|s| s.tickets()).sum();
++	let username = if total_tickets == 0 {
++		supporters
+ 			.supporters
+-			.iter()
+-			.find(|s| {
++			.first()
++			.map(|s| s.username.clone())
++			.unwrap_or_default()
++	} else {
++		let mut picked = String::new();
++		for _ in 0..16 {
++			let jackpot = rand::random_range(0..total_tickets);
++			let mut cumulative = 0u32;
++			let Some(random_supporter) = supporters.supporters.iter().find(|s| {
+ 				cumulative += s.tickets();
+-				cumulative >= jackpot
+-			})
+-			.unwrap();
+-		let username = random_supporter.username.clone();
+-		if username != prev_supporter_name {
+-			break username;
++				cumulative > jackpot
++			}) else {
++				break;
++			};
++			picked = random_supporter.username.clone();
++			if picked != prev_supporter_name {
++				break;
++			}
+ 		}
++		picked
+ 	};
+ 
+ 	const FADE_SPEED: f32 = 10.0;
+@@ -76,8 +84,12 @@ fn get_supporter_anim(
+ 				};
+ 
+ 				let translated = common.globals().i18n_builtin.translate(translation_key);
+-				let variants = translated.split('|').collect::<Vec<&str>>();
+-				let variant = variants[rand::random_range(0..variants.len() - 1)];
++				let variants: Vec<&str> = translated.split('|').filter(|s| !s.is_empty()).collect();
++				let variant = if variants.len() <= 1 {
++					variants.first().copied().unwrap_or("")
++				} else {
++					variants[rand::random_range(0..variants.len())]
++				};
+ 
+ 				btn.set_text(common, Translation::from_raw_text(variant.replace("{USER}", &username)));
+ 			}
+-- 
+2.56.1
+
